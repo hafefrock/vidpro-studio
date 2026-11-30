@@ -1,0 +1,6 @@
+{
+  "name": "Vidpro studio",
+  "description": "Mobile video editor with multi-track timeline, transitions, filters, effects, text, captions, audio mixing, and MP4/GIF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

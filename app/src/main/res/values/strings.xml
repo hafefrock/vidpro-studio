@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vidpro studio</string>
+    <string name="share_label">Edit in Vidpro studio</string>
+    <string name="ai_director_title">AI Director</string>
+    <string name="ai_director_subtitle">Otak &amp; Blueprint Animation Vidpro studio</string>
+    <string name="ai_director_badge">Mode Pengetahuan • Belum di Tab Animation</string>
+    <string name="ai_director_input_hint">Tanya fitur, kode, atau minta blueprint animasi...</string>
+    <string name="ai_director_send">Kirim</string>
+    <string name="ai_director_reset">Reset Chat</string>
+    <string name="ai_director_copy">Salin</string>
+    <string name="ai_director_copied">Tersalin ke clipboard</string>
+</resources>
