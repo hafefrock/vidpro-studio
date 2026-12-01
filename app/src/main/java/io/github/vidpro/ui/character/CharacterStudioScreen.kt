@@ -1,4 +1,4 @@
-package io.github.artcraftandroid.capcraft.ui.character
+package io.github.vidpro.ui.character
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,29 +67,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.media.MediaPlayer
 import androidx.compose.runtime.DisposableEffect
-import io.github.artcraftandroid.capcraft.core.AnimCanvasRatio
-import io.github.artcraftandroid.capcraft.core.AnimStarterTemplate
-import io.github.artcraftandroid.capcraft.core.BonePartId
-import io.github.artcraftandroid.capcraft.core.CharacterAppearance
-import io.github.artcraftandroid.capcraft.core.CharacterArtCache
-import io.github.artcraftandroid.capcraft.core.CharacterRig
-import io.github.artcraftandroid.capcraft.core.CharacterSpec
-import io.github.artcraftandroid.capcraft.core.CharacterStore
-import io.github.artcraftandroid.capcraft.core.FrameAnimEngine
-import io.github.artcraftandroid.capcraft.core.FrameAnimRigBaker
-import io.github.artcraftandroid.capcraft.core.FrameAnimSpec
-import io.github.artcraftandroid.capcraft.core.FrameAnimTemplates
-import io.github.artcraftandroid.capcraft.core.JointId
-import io.github.artcraftandroid.capcraft.core.MOTION_PRESETS
-import io.github.artcraftandroid.capcraft.core.PartArtSpec
-import io.github.artcraftandroid.capcraft.core.RigKeyframe
-import io.github.artcraftandroid.capcraft.core.RigPose
-import io.github.artcraftandroid.capcraft.engine.Threads
-import io.github.artcraftandroid.capcraft.ui.Glyph
-import io.github.artcraftandroid.capcraft.ui.LucideIcons
-import io.github.artcraftandroid.capcraft.ui.Palette
-import io.github.artcraftandroid.capcraft.ui.Type
-import io.github.artcraftandroid.capcraft.ui.common.Toast
+import io.github.vidpro.core.AnimCanvasRatio
+import io.github.vidpro.core.AnimStarterTemplate
+import io.github.vidpro.core.BonePartId
+import io.github.vidpro.core.CharacterAppearance
+import io.github.vidpro.core.CharacterArtCache
+import io.github.vidpro.core.CharacterRig
+import io.github.vidpro.core.CharacterSpec
+import io.github.vidpro.core.CharacterStore
+import io.github.vidpro.core.FrameAnimEngine
+import io.github.vidpro.core.FrameAnimRigBaker
+import io.github.vidpro.core.FrameAnimSpec
+import io.github.vidpro.core.FrameAnimTemplates
+import io.github.vidpro.core.JointId
+import io.github.vidpro.core.MOTION_PRESETS
+import io.github.vidpro.core.PartArtSpec
+import io.github.vidpro.core.RigKeyframe
+import io.github.vidpro.core.RigPose
+import io.github.vidpro.engine.Threads
+import io.github.vidpro.ui.Glyph
+import io.github.vidpro.ui.LucideIcons
+import io.github.vidpro.ui.Palette
+import io.github.vidpro.ui.Type
+import io.github.vidpro.ui.common.Toast
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.launch
@@ -1720,7 +1720,7 @@ fun CharacterStudioScreen(
 
         assetPickerPart?.let { targetPart ->
             val cur = specNow
-            io.github.artcraftandroid.capcraft.ui.assets.AssetStickerPickerDialog(
+            io.github.vidpro.ui.assets.AssetStickerPickerDialog(
                 onPick = { asset ->
                     assetPickerPart = null
                     if (cur != null && asset.filePath.isNotBlank()) {
