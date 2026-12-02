@@ -84,6 +84,7 @@ import io.github.vidpro.core.renameProject
 import io.github.vidpro.engine.Threads
 import io.github.vidpro.engine.clock
 import io.github.vidpro.engine.userMessage
+import io.github.vidpro.ui.Gamepad2Icon
 import io.github.vidpro.ui.Glyph
 import io.github.vidpro.ui.LucideIcons
 import io.github.vidpro.ui.MaterialIcons
@@ -189,6 +190,7 @@ private val SHORTCUTS = listOf(
     Shortcut("character", "Animation", LucideIcons.Paintbrush, videoOnly = false),
     Shortcut("ai_director", "AI Director", LucideIcons.Sparkles, videoOnly = false),
     Shortcut("codestudio", "Code Studio", LucideIcons.SquarePlay, videoOnly = false),
+    Shortcut("gameplay", "Gameplay", Gamepad2Icon, videoOnly = false),
     Shortcut("assets", "My Assets", LucideIcons.Shapes, videoOnly = false),
     Shortcut("autocut", "AutoCut", LucideIcons.Clapperboard, videoOnly = false),
     Shortcut("retouch", "Retouch", LucideIcons.Smile, videoOnly = false),
@@ -223,6 +225,7 @@ fun HomeScreen(
     open: (path: String, incoming: List<Uri>, then: String?) -> Unit,
     onOpenCharacterStudio: (String?) -> Unit = {},
     onOpenAiDirector: () -> Unit = {},
+    onOpenGameplay: () -> Unit = {},
     onOpenCodeStudio: (String?) -> Unit = {},
     onUseAssetInNewVideo: (io.github.vidpro.core.UserAssetItem) -> Unit = {},
 ) {
@@ -384,6 +387,7 @@ fun HomeScreen(
                                 "character" -> onOpenCharacterStudio(null)
                                 "ai_director" -> onOpenAiDirector()
                                 "codestudio" -> onOpenCodeStudio(null)
+                                "gameplay" -> onOpenGameplay()
                                 "assets" -> tab = 2
                                 "camera" -> shoot()
                                 "audiotools" -> audioTools = true

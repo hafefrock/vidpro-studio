@@ -48,6 +48,7 @@ import org.json.JSONObject
 sealed interface Screen {
     data object Home : Screen
     data object AiDirector : Screen
+    data object Gameplay : Screen
     data class CodeStudio(val initialProjectId: String? = null) : Screen
     data class CharacterStudio(val initialCharId: String? = null) : Screen
     /** The editor on a project; [incoming] are files to add to its main track first. */
@@ -119,6 +120,7 @@ private fun App(shared: List<Uri>, consumeShared: () -> Unit) {
                 open = { path, incoming, then -> screen = Screen.Editor(path, incoming, then) },
                 onOpenCharacterStudio = { charId -> screen = Screen.CharacterStudio(initialCharId = charId) },
                 onOpenAiDirector = { screen = Screen.AiDirector },
+                onOpenGameplay = { screen = Screen.Gameplay },
                 onOpenCodeStudio = { projectId -> screen = Screen.CodeStudio(initialProjectId = projectId) },
                 onUseAssetInNewVideo = { asset ->
                     scope.launch {
@@ -174,6 +176,37 @@ private fun App(shared: List<Uri>, consumeShared: () -> Unit) {
                 onBack = { screen = Screen.Home },
                 onOpenAnimationDraft = { charId -> screen = Screen.CharacterStudio(initialCharId = charId) },
                 onOpenVideoProject = { projectPath -> screen = Screen.Editor(projectPath, emptyList(), then = null) },
+            )
+            Screen.Gameplay -> io.github.vidpro.ui.gameplay.GameplayScreen(
+                onBack = { screen = Screen.Home },
+                onOpenInVideoEditor = { mp4File, title, ratio ->
+                    scope.launch {
+                        val proj = withContext(Threads.commands) {
+                            val (pw, ph) = when (ratio) {
+                                io.github.vidpro.core.AnimCanvasRatio.PORTRAIT -> 1080u to 1920u
+                                io.github.vidpro.core.AnimCanvasRatio.LANDSCAPE -> 1920u to 1080u
+                                io.github.vidpro.core.AnimCanvasRatio.SQUARE -> 1080u to 1080u
+                            }
+                            val p = createProject(nextCharDraftName(title), pw, ph, 30u)
+                            val session = MobileSession.open(p.path)
+                            try {
+                                if (mp4File.isFile) {
+                                    val mediaDir = session.projectMediaDir().apply { mkdirs() }
+                                    val dst = io.github.vidpro.engine.Media.uniqueFile(mediaDir, mp4File.name)
+                                    mp4File.copyTo(dst, overwrite = true)
+                                    val imported = session.import(dst.absolutePath)
+                                    session.addToMain(listOf(imported.id), 0L)
+                                }
+                                session.save()
+                            } finally {
+                                session.close()
+                                runCatching { mp4File.delete() }
+                            }
+                            p
+                        }
+                        screen = Screen.Editor(proj.path, emptyList(), then = null)
+                    }
+                },
             )
             is Screen.CodeStudio -> io.github.vidpro.ui.code.CodeStudioScreen(
                 initialProjectId = s.initialProjectId,

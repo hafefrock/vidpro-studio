@@ -76,7 +76,7 @@ fun CodeRiggingTab(
                 .background(Palette.Card)
                 .border(1.dp, Palette.Divider, RoundedCornerShape(12.dp))
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -85,16 +85,21 @@ fun CodeRiggingTab(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Glyph(LucideIcons.UserRound, Palette.Accent, size = 16.dp)
+                    Box(
+                        Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Palette.DockSelected),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph(LucideIcons.UserRound, Palette.Accent, size = 16.dp)
+                    }
                     val modeText = when (rig.detectedMode) {
                         "threejs" -> "Karakter 3D Three.js terdeteksi"
                         "svg_dom" -> "Karakter SVG / HTML terdeteksi"
-                        else -> "Siap Auto-Rigging Karakter"
+                        else -> "Auto-Rigging Karakter"
                     }
-                    Text(modeText, style = Type.Small.copy(color = Palette.Text, fontWeight = FontWeight.Bold))
+                    Text(modeText, style = Type.Small.copy(color = Palette.Text, fontWeight = FontWeight.SemiBold))
                 }
                 Switch(
                     checked = rig.enabled,
@@ -127,7 +132,7 @@ fun CodeRiggingTab(
                 }
             } else {
                 Text(
-                    "Ketuk Auto-Rig Lokal untuk memecah lengan/kaki otomatis, atau Rapikan pakai AI untuk kode kustom.",
+                    "Deteksi sendi secara lokal untuk Three.js/SVG, atau pisahkan struktur HTML kustom memakai AI.",
                     style = Type.Tiny.copy(color = Palette.TextSecondary),
                 )
             }
@@ -137,7 +142,7 @@ fun CodeRiggingTab(
                 Row(
                     Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Palette.Accent)
                         .clickable(enabled = !aiBusy, onClick = onRunLocalAutoRig)
@@ -146,15 +151,15 @@ fun CodeRiggingTab(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Glyph(LucideIcons.Split, Palette.OnAccent, size = 14.dp)
-                    Spacer(Modifier.width(5.dp))
-                    Text("Auto-Rig Lokal", style = Type.Tiny.copy(color = Palette.OnAccent, fontWeight = FontWeight.Bold))
+                    Glyph(LucideIcons.Split, Palette.OnAccent, size = 15.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Auto-Rig Lokal", style = Type.Tiny.copy(color = Palette.OnAccent, fontWeight = FontWeight.Bold, fontSize = 11.sp))
                 }
 
                 Row(
                     Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF231D3B))
                         .border(1.dp, Color(0xFF7C5CFF).copy(alpha = 0.7f), RoundedCornerShape(10.dp))
@@ -166,31 +171,39 @@ fun CodeRiggingTab(
                 ) {
                     if (aiBusy) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                             strokeWidth = 2.dp,
                             color = Color(0xFFC4B5FD),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text("Memproses...", style = Type.Tiny.copy(color = Color(0xFFC4B5FD), fontWeight = FontWeight.SemiBold))
                     } else {
-                        Glyph(LucideIcons.WandSparkles, Color(0xFFC4B5FD), size = 14.dp)
-                        Spacer(Modifier.width(5.dp))
-                        Text("Pisah pakai AI", style = Type.Tiny.copy(color = Color(0xFFC4B5FD), fontWeight = FontWeight.Bold))
+                        Glyph(LucideIcons.WandSparkles, Color(0xFFC4B5FD), size = 15.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pisah pakai AI", style = Type.Tiny.copy(color = Color(0xFFC4B5FD), fontWeight = FontWeight.Bold, fontSize = 11.sp))
                     }
                 }
             }
         }
 
-        // Motion Presets
+        // Motion Presets (CapCut-style icon pills)
         Text("Preset Gerakan", style = Type.Tiny.copy(color = Palette.TextSecondary, fontWeight = FontWeight.SemiBold))
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             RigPresetId.entries.forEach { preset ->
                 val selected = rig.preset == preset.id
-                Box(
+                val presetIcon = when (preset) {
+                    RigPresetId.NONE -> LucideIcons.Circle
+                    RigPresetId.IDLE -> LucideIcons.Activity
+                    RigPresetId.WALK -> LucideIcons.ArrowLeftRight
+                    RigPresetId.WAVE -> LucideIcons.Wind
+                    RigPresetId.WALK_WAVE -> LucideIcons.Sparkles
+                }
+                Row(
                     Modifier
+                        .height(40.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (selected) Palette.Accent else Palette.Card)
                         .border(1.dp, if (selected) Palette.Accent else Palette.Divider, RoundedCornerShape(10.dp))
@@ -198,14 +211,18 @@ fun CodeRiggingTab(
                             val needReload = !rig.enabled
                             onRigChange(rig.copy(enabled = true, preset = preset.id), needReload)
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 12.dp)
                         .testTag("rig_preset_${preset.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    Glyph(presetIcon, if (selected) Palette.OnAccent else Palette.Accent, size = 14.dp)
                     Text(
                         preset.label,
                         style = Type.Tiny.copy(
                             color = if (selected) Palette.OnAccent else Palette.Text,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 11.sp,
                         ),
                     )
                 }

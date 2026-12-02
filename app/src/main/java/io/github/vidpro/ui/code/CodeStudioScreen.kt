@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -45,14 +46,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -82,7 +84,6 @@ import io.github.vidpro.core.CodeStudioRenderer
 import io.github.vidpro.core.CodeStudioStore
 import io.github.vidpro.core.RigPresetId
 import io.github.vidpro.core.RigSettings
-import io.github.vidpro.core.UserAssetItem
 import io.github.vidpro.core.UserAssetStore
 import io.github.vidpro.engine.Threads
 import io.github.vidpro.ui.Glyph
@@ -94,14 +95,17 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val MAX_CODE_HISTORY = 40
+
 /**
  * **Code Studio**: Write or import HTML/CSS/JS animations, preview frame-accurately in real time,
- * reference files from My Assets (`https://assets.capcraft.local/...`), and bake directly into
- * CapCraft Video Editor overlays, My Assets packs, MP4 videos, or transparent GIFs.
+ * reference files from My Assets (`https://assets.capcraft.local/...`), and export directly into
+ * Vidpro Video Editor overlays, My Assets packs, MP4 videos, transparent GIFs, or standalone HTML.
  */
 @Composable
 fun CodeStudioScreen(
@@ -117,7 +121,8 @@ fun CodeStudioScreen(
     }
     var activeProject by remember(initialProjectId) { mutableStateOf(initialProject) }
 
-    var activeTab by remember(initialProjectId) { mutableIntStateOf(if (initialProject.rig.enabled) 1 else 0) } // 0: Kode, 1: Rigging, 2: Template, 3: Setelan
+    // 0: Kode, 1: Rigging
+    var activeTab by remember(initialProjectId) { mutableIntStateOf(if (initialProject.rig.enabled) 1 else 0) }
     var playing by remember { mutableStateOf(true) }
     var previewTimeSec by remember { mutableFloatStateOf(0f) }
     var runNonce by remember { mutableIntStateOf(0) }
@@ -127,8 +132,14 @@ fun CodeStudioScreen(
     var aiRigBusy by remember { mutableStateOf(false) }
     var showAiKeyDialog by remember { mutableStateOf(false) }
 
+    // Undo / Redo stacks for code, rig, and project settings
+    val undoStack = remember(initialProjectId) { mutableStateListOf<CodeProjectSpec>() }
+    val redoStack = remember(initialProjectId) { mutableStateListOf<CodeProjectSpec>() }
+    var lastTypingPushMs by remember(initialProjectId) { mutableStateOf(0L) }
+
     // Modals & sheets
     var showProjectsSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showAssetInsertSheet by remember { mutableStateOf(false) }
     var renamingProject by remember { mutableStateOf(false) }
@@ -150,11 +161,76 @@ fun CodeStudioScreen(
         runNonce++
     }
 
+    fun pushUndo(snapshot: CodeProjectSpec, coalesceTyping: Boolean = false, nextHtmlLen: Int = snapshot.htmlCode.length) {
+        val now = System.currentTimeMillis()
+        val shouldPush = if (!coalesceTyping) {
+            lastTypingPushMs = 0L
+            true
+        } else {
+            val delta = kotlin.math.abs(nextHtmlLen - snapshot.htmlCode.length)
+            val gap = undoStack.isEmpty() || (now - lastTypingPushMs > 900L) || delta > 12
+            lastTypingPushMs = now
+            gap
+        }
+        if (shouldPush && undoStack.lastOrNull() != snapshot) {
+            undoStack.add(snapshot)
+            if (undoStack.size > MAX_CODE_HISTORY) undoStack.removeAt(0)
+        }
+        redoStack.clear()
+    }
+
+    fun applyEditWithHistory(
+        updated: CodeProjectSpec,
+        persist: Boolean = true,
+        reload: Boolean = true,
+        coalesceTyping: Boolean = false,
+    ) {
+        if (updated == activeProject) return
+        pushUndo(activeProject, coalesceTyping = coalesceTyping, nextHtmlLen = updated.htmlCode.length)
+        lastTypingPushMs = if (coalesceTyping) System.currentTimeMillis() else 0L
+        if (persist) {
+            persistActive(updated)
+        } else {
+            activeProject = updated
+        }
+        if (reload) reloadPreview(updated)
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        val prev = undoStack.removeAt(undoStack.lastIndex)
+        redoStack.add(activeProject)
+        lastTypingPushMs = 0L
+        persistActive(prev)
+        reloadPreview(prev)
+    }
+
+    fun performRedo() {
+        if (redoStack.isEmpty()) return
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        undoStack.add(activeProject)
+        lastTypingPushMs = 0L
+        persistActive(next)
+        reloadPreview(next)
+    }
+
     fun selectProject(spec: CodeProjectSpec) {
+        undoStack.clear()
+        redoStack.clear()
+        lastTypingPushMs = 0L
         activeProject = spec
         previewTimeSec = 0f
         playing = true
         reloadPreview(spec)
+    }
+
+    // Auto-sync live preview shortly after code edits stop
+    LaunchedEffect(activeProject.id, activeProject.htmlCode) {
+        if (loadedHtml != activeProject.htmlCode) {
+            delay(650L)
+            persistActive(activeProject)
+            reloadPreview(activeProject)
+        }
     }
 
     // Playback clock stepping `capcraftSeek(t, dur)` on every Compose animation frame
@@ -230,8 +306,7 @@ fun CodeStudioScreen(
                     detectedParts = if (analysis.parts.isNotEmpty()) analysis.parts else activeProject.rig.detectedParts,
                 )
                 val updated = activeProject.copy(htmlCode = refactoredHtml, rig = nextRig)
-                persistActive(updated)
-                reloadPreview(updated)
+                applyEditWithHistory(updated, persist = true, reload = true)
                 message = "Sendi karakter berhasil dipisah oleh AI!"
             }.onFailure { err ->
                 message = err.message ?: "Auto-Rig AI gagal."
@@ -239,13 +314,13 @@ fun CodeStudioScreen(
         }
     }
 
-    val hasOverlay = renderTitle != null || showProjectsSheet || showExportSheet || showAssetInsertSheet || renamingProject || showAiKeyDialog
     BackHandler {
         when {
             renderTitle != null -> cancelFlag?.set(true)
             showAiKeyDialog -> showAiKeyDialog = false
             renamingProject -> renamingProject = false
             showAssetInsertSheet -> showAssetInsertSheet = false
+            showSettingsSheet -> showSettingsSheet = false
             showExportSheet -> showExportSheet = false
             showProjectsSheet -> showProjectsSheet = false
             else -> {
@@ -361,19 +436,20 @@ fun CodeStudioScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Palette.Black)) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            // Top Studio Bar
+    Box(Modifier.fillMaxSize().background(Palette.EditorTop)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            // 1. CapCut-style Top Bar (Back, Project, Undo, Redo, Setelan, Ekspor)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .padding(horizontal = 10.dp),
+                    .height(50.dp)
+                    .background(Palette.EditorTop)
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     Modifier
-                        .size(42.dp)
+                        .size(40.dp, 48.dp)
                         .clip(CircleShape)
                         .clickable {
                             persistActive()
@@ -382,22 +458,22 @@ fun CodeStudioScreen(
                         .testTag("code_studio_back_btn"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Glyph(LucideIcons.ChevronLeft, Palette.Text, size = 22.dp, description = "Kembali")
+                    Glyph(LucideIcons.ChevronLeft, Palette.DockText, size = 22.dp, description = "Kembali")
                 }
 
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(2.dp))
                 Row(
                     Modifier
                         .weight(1f)
                         .height(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(Palette.Card)
                         .clickable { showProjectsSheet = true }
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = 9.dp)
                         .testTag("code_studio_project_picker"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Glyph(LucideIcons.SquarePlay, Palette.Accent, size = 15.dp)
+                    Glyph(LucideIcons.FolderOpen, Palette.Accent, size = 14.dp)
                     Spacer(Modifier.width(6.dp))
                     Text(
                         activeProject.name,
@@ -406,195 +482,232 @@ fun CodeStudioScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Glyph(LucideIcons.ChevronDown, Palette.TextSecondary, size = 15.dp)
+                    Glyph(LucideIcons.ChevronDown, Palette.TextSecondary, size = 14.dp)
                 }
 
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Palette.Accent)
-                        .clickable { showExportSheet = true }
-                        .padding(horizontal = 12.dp)
-                        .testTag("code_studio_export_btn"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Glyph(LucideIcons.Film, Palette.OnAccent, size = 14.dp)
-                    Text("Pakai / Ekspor", style = Type.Tiny.copy(color = Palette.OnAccent, fontWeight = FontWeight.Bold, fontSize = 11.sp))
-                }
-            }
-
-            // Live WebView Preview Stage
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0A0D14))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                val ratio = activeProject.canvasRatio
-                val aspect = (ratio.widthPx.toFloat() / ratio.heightPx.toFloat()).coerceIn(0.45f, 1.9f)
+                Spacer(Modifier.width(4.dp))
+                val canUndo = undoStack.isNotEmpty()
+                val canRedo = redoStack.isNotEmpty()
                 Box(
                     Modifier
-                        .fillMaxWidth()
-                        .height(210.dp),
+                        .size(36.dp, 48.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canUndo) { performUndo() }
+                        .testTag("code_studio_undo_btn"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        Modifier
-                            .fillMaxHeight()
-                            .aspectRatio(aspect, matchHeightConstraintsFirst = true)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, Palette.Divider, RoundedCornerShape(12.dp)),
-                    ) {
-                        if (activeProject.transparentBg) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                val cell = 12.dp.toPx()
-                                val cols = (size.width / cell).toInt() + 1
-                                val rows = (size.height / cell).toInt() + 1
-                                for (r in 0 until rows) {
-                                    for (c in 0 until cols) {
-                                        drawRect(
-                                            color = if ((r + c) % 2 == 0) Color(0xFF232836) else Color(0xFF181C26),
-                                            topLeft = Offset(c * cell, r * cell),
-                                            size = Size(cell, cell),
-                                        )
-                                    }
+                    Glyph(
+                        LucideIcons.Undo2,
+                        if (canUndo) Palette.DockText else Palette.Disabled,
+                        size = 19.dp,
+                        description = "Undo",
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(36.dp, 48.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canRedo) { performRedo() }
+                        .testTag("code_studio_redo_btn"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(
+                        LucideIcons.Redo2,
+                        if (canRedo) Palette.DockText else Palette.Disabled,
+                        size = 19.dp,
+                        description = "Redo",
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(36.dp, 48.dp)
+                        .clip(CircleShape)
+                        .clickable { showSettingsSheet = true }
+                        .testTag("code_studio_settings_btn"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(
+                        LucideIcons.Settings,
+                        if (showSettingsSheet) Palette.Accent else Palette.DockText,
+                        size = 19.dp,
+                        description = "Setelan",
+                    )
+                }
+
+                Spacer(Modifier.width(4.dp))
+                Row(
+                    Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Palette.Accent)
+                        .clickable { showExportSheet = true }
+                        .padding(horizontal = 10.dp)
+                        .testTag("code_studio_export_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Glyph(LucideIcons.Upload, Palette.OnAccent, size = 13.dp)
+                    Text(
+                        "Ekspor",
+                        style = Type.Small.copy(color = Palette.OnAccent, fontWeight = FontWeight.Bold, fontSize = 11.5f.sp),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+
+            // 2. Centered Video Preview Stage
+            val ratio = activeProject.canvasRatio
+            val aspect = (ratio.widthPx.toFloat() / ratio.heightPx.toFloat()).coerceIn(0.45f, 1.9f)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(216.dp)
+                    .background(Palette.Black)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(aspect, matchHeightConstraintsFirst = true)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, Palette.Divider, RoundedCornerShape(10.dp)),
+                ) {
+                    if (activeProject.transparentBg) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val cell = 12.dp.toPx()
+                            val cols = (size.width / cell).toInt() + 1
+                            val rows = (size.height / cell).toInt() + 1
+                            for (r in 0 until rows) {
+                                for (c in 0 until cols) {
+                                    drawRect(
+                                        color = if ((r + c) % 2 == 0) Color(0xFF232836) else Color(0xFF181C26),
+                                        topLeft = Offset(c * cell, r * cell),
+                                        size = Size(cell, cell),
+                                    )
                                 }
                             }
                         }
-                        CodePreviewWebView(
-                            htmlCode = loadedHtml,
-                            durationSec = activeProject.durationSec,
-                            previewTimeSec = previewTimeSec,
-                            transparentBg = activeProject.transparentBg,
-                            rig = activeProject.rig,
-                            runNonce = runNonce,
-                            onWebViewReady = { webViewRef[0] = it },
-                            onJsError = { jsError = it },
-                        )
                     }
-
-                    // Aspect & FPS pill badge
-                    Text(
-                        "${ratio.id} • ${activeProject.fps}fps",
-                        style = Type.Tiny.copy(color = Color.White, fontSize = 10.sp),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xAA000000))
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    CodePreviewWebView(
+                        htmlCode = loadedHtml,
+                        durationSec = activeProject.durationSec,
+                        previewTimeSec = previewTimeSec,
+                        transparentBg = activeProject.transparentBg,
+                        rig = activeProject.rig,
+                        runNonce = runNonce,
+                        onWebViewReady = { webViewRef[0] = it },
+                        onJsError = { jsError = it },
                     )
-
-                    jsError?.let { err ->
-                        Row(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xDD441B22))
-                                .clickable { jsError = null }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Glyph(LucideIcons.TriangleAlert, Color(0xFFFF8894), size = 13.dp)
-                            Text(err, style = Type.Tiny.copy(color = Color(0xFFFFD0D5), fontSize = 10.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
                 }
 
-                // Scrubber + Play/Pause bar
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+                // Subtle canvas ratio & FPS readout
+                Text(
+                    "${ratio.id} • ${activeProject.fps}fps",
+                    style = Type.Tiny.copy(color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0x99000000))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+
+                jsError?.let { err ->
+                    Row(
                         Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Palette.Card)
-                            .clickable { playing = !playing }
-                            .testTag("code_preview_play_btn"),
-                        contentAlignment = Alignment.Center,
+                            .align(Alignment.BottomCenter)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xDD441B22))
+                            .clickable { jsError = null }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Glyph(
-                            if (playing) LucideIcons.Pause else LucideIcons.Play,
-                            Palette.Accent,
-                            size = 15.dp,
-                            description = if (playing) "Jeda" else "Putar",
+                        Glyph(LucideIcons.TriangleAlert, Color(0xFFFF8894), size = 13.dp)
+                        Text(
+                            err,
+                            style = Type.Tiny.copy(color = Color(0xFFFFD0D5), fontSize = 10.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Slider(
-                        value = previewTimeSec.coerceIn(0f, activeProject.durationSec),
-                        onValueChange = {
-                            playing = false
-                            previewTimeSec = it
-                        },
-                        valueRange = 0f..activeProject.durationSec.coerceAtLeast(1f),
-                        modifier = Modifier.weight(1f).height(28.dp).padding(horizontal = 6.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Palette.Accent,
-                            activeTrackColor = Palette.Accent,
-                            inactiveTrackColor = Palette.CardPressed,
-                        ),
-                    )
-                    Text(
-                        String.format(Locale.US, "%.1fs / %.1fs", previewTimeSec, activeProject.durationSec),
-                        style = Type.Tiny.copy(color = Palette.TextSecondary, fontSize = 10.sp),
-                    )
                 }
             }
 
-            // Bottom Workspace Tabs
+            // 3. CapCut-style Transport & Timeline Scrubber Bar
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
-                    .background(Color(0xFF13161E))
-                    .padding(horizontal = 10.dp),
+                    .height(44.dp)
+                    .background(Palette.EditorTop)
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf("Kode", "Rigging", "Template", "Setelan").forEachIndexed { idx, label ->
-                    val on = activeTab == idx
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (on) Palette.CardPressed else Color.Transparent)
-                            .clickable { activeTab = idx }
-                            .testTag("code_tab_$idx"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            label,
-                            style = Type.Tiny.copy(
-                                color = if (on) Palette.Accent else Palette.TextSecondary,
-                                fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 11.5f.sp,
-                            ),
-                        )
-                    }
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            if (loadedHtml != activeProject.htmlCode) {
+                                persistActive()
+                                reloadPreview()
+                                previewTimeSec = 0f
+                                playing = true
+                            } else {
+                                playing = !playing
+                            }
+                        }
+                        .testTag("code_preview_play_btn"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(
+                        if (playing) LucideIcons.Pause else LucideIcons.Play,
+                        Palette.Text,
+                        size = 18.dp,
+                        description = if (playing) "Jeda" else "Putar",
+                    )
                 }
+                Slider(
+                    value = previewTimeSec.coerceIn(0f, activeProject.durationSec),
+                    onValueChange = {
+                        playing = false
+                        previewTimeSec = it
+                    },
+                    valueRange = 0f..activeProject.durationSec.coerceAtLeast(1f),
+                    modifier = Modifier.weight(1f).height(28.dp).padding(horizontal = 4.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Palette.Text,
+                        activeTrackColor = Palette.Accent,
+                        inactiveTrackColor = Palette.CardPressed,
+                    ),
+                )
+                Text(
+                    String.format(Locale.US, "%04.1fs / %04.1fs", previewTimeSec, activeProject.durationSec),
+                    style = Type.Tiny.copy(
+                        color = Palette.TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                    ),
+                    modifier = Modifier.padding(end = 6.dp),
+                )
             }
 
-            // Workspace Tab Content
+            HorizontalDivider(color = Palette.Divider, thickness = 1.dp)
+
+            // 4. Active Workspace Panel (Kode / Rigging)
             Box(Modifier.weight(1f).fillMaxWidth().background(Palette.Panel)) {
                 when (activeTab) {
                     0 -> CodeEditorTab(
                         htmlCode = activeProject.htmlCode,
                         showSnippets = showSnippets,
                         onCodeChange = { next ->
-                            activeProject = activeProject.copy(htmlCode = next)
-                        },
-                        onRun = {
-                            persistActive()
-                            playing = true
-                            previewTimeSec = 0f
-                            reloadPreview()
+                            applyEditWithHistory(
+                                activeProject.copy(htmlCode = next),
+                                persist = false,
+                                reload = false,
+                                coalesceTyping = true,
+                            )
                         },
                         onImportHtml = {
                             importHtmlLauncher.launch(arrayOf("text/html", "application/xhtml+xml", "text/plain", "*/*"))
@@ -603,21 +716,26 @@ fun CodeStudioScreen(
                         onToggleSnippets = { showSnippets = !showSnippets },
                         onInsertSnippet = { snippet ->
                             val appended = insertHtmlSnippet(activeProject.htmlCode, snippet)
-                            activeProject = activeProject.copy(htmlCode = appended)
-                            persistActive()
-                            reloadPreview()
+                            applyEditWithHistory(
+                                activeProject.copy(htmlCode = appended),
+                                persist = true,
+                                reload = true,
+                            )
                             message = "Snippet ditambahkan"
                         },
                     )
-                    1 -> CodeRiggingTab(
+                    else -> CodeRiggingTab(
                         rig = activeProject.rig,
                         aiBusy = aiRigBusy,
                         onRigChange = { nextRig, needsReload ->
                             val updated = activeProject.copy(rig = nextRig)
-                            persistActive(updated)
-                            if (needsReload) {
-                                reloadPreview(updated)
-                            } else {
+                            applyEditWithHistory(
+                                updated,
+                                persist = true,
+                                reload = needsReload,
+                                coalesceTyping = !needsReload,
+                            )
+                            if (!needsReload) {
                                 webViewRef[0]?.evaluateJavascript(
                                     "window.__CAPCRAFT_SET_RIG_CFG && window.__CAPCRAFT_SET_RIG_CFG(${CodeAutoRigger.rigConfigToJs(nextRig)});",
                                     null,
@@ -635,9 +753,11 @@ fun CodeStudioScreen(
                                     detectedMode = analysis.mode,
                                     detectedParts = analysis.parts,
                                 )
-                                val updated = activeProject.copy(rig = nextRig)
-                                persistActive(updated)
-                                reloadPreview(updated)
+                                applyEditWithHistory(
+                                    activeProject.copy(rig = nextRig),
+                                    persist = true,
+                                    reload = true,
+                                )
                                 message = "Auto-Rig lokal aktif (${analysis.parts.size} bagian terdeteksi)"
                             }
                         },
@@ -649,40 +769,66 @@ fun CodeStudioScreen(
                             }
                         },
                     )
-                    2 -> TemplatesTab(
-                        onApplyTemplate = { tpl ->
-                            val updated = activeProject.copy(
-                                name = tpl.title,
-                                htmlCode = tpl.htmlCode,
-                                ratioId = tpl.ratioId,
-                                durationSec = tpl.durationSec,
-                                fps = tpl.fps,
-                                transparentBg = tpl.transparentBg,
-                                rig = RigSettings(),
+                }
+            }
+
+            // 5. CapCut-style Bottom Icon Tool Dock (Kode / Rigging)
+            HorizontalDivider(color = Palette.Divider, thickness = 1.dp)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Palette.Timeline)
+                    .navigationBarsPadding()
+                    .height(62.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val dockItems = listOf(
+                    Triple(LucideIcons.FileText, "Kode", 0),
+                    Triple(LucideIcons.UserRound, "Rigging", 1),
+                )
+                dockItems.forEach { (icon, label, idx) ->
+                    val selected = activeTab == idx
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { activeTab = idx }
+                            .testTag("code_tab_$idx"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Palette.DockSelected else Color.Transparent)
+                                .padding(horizontal = 18.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Glyph(
+                                icon,
+                                if (selected) Palette.Accent else Palette.DockText,
+                                size = 20.dp,
+                                description = label,
                             )
-                            persistActive(updated)
-                            selectProject(updated)
-                            activeTab = 0
-                            message = "Template \"${tpl.title}\" dimuat"
-                        },
-                    )
-                    else -> SettingsTab(
-                        project = activeProject,
-                        onChange = { next ->
-                            persistActive(next)
-                            reloadPreview(next)
-                        },
-                        onImportHtml = { importHtmlLauncher.launch(arrayOf("text/html", "application/xhtml+xml", "text/plain", "*/*")) },
-                        onExportHtml = {
-                            val clean = activeProject.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "code_video" }
-                            exportHtmlLauncher.launch("$clean.html")
-                        },
-                    )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            label,
+                            style = Type.DockLabel.copy(
+                                color = if (selected) Palette.Accent else Palette.TextSecondary,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 10.5f.sp,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
 
-        // Projects Manager Sheet
+        // Projects Manager Sheet (No duplicate Import button here)
         if (showProjectsSheet) {
             CodeModalSheet(title = "Proyek Code Studio", onDismiss = { showProjectsSheet = false }) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -701,14 +847,6 @@ fun CodeStudioScreen(
                         )
                         showProjectsSheet = false
                         selectProject(fresh)
-                    }
-                    StudioPillAction(
-                        icon = LucideIcons.Download,
-                        label = "Impor .HTML",
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        showProjectsSheet = false
-                        importHtmlLauncher.launch(arrayOf("text/html", "application/xhtml+xml", "text/plain", "*/*"))
                     }
                     StudioPillAction(
                         icon = LucideIcons.Pencil,
@@ -744,22 +882,22 @@ fun CodeStudioScreen(
                                 Text("${item.ratioId} • ${item.durationSec}s • ${item.fps}fps", style = Type.Tiny.copy(color = Palette.TextSecondary))
                             }
                             Box(
-                                Modifier.size(32.dp).clip(CircleShape).clickable {
+                                Modifier.size(40.dp).clip(CircleShape).clickable {
                                     val dup = CodeStudioStore.duplicate(context, item)
                                     selectProject(dup)
                                     message = "Proyek diduplikasi"
                                 },
                                 contentAlignment = Alignment.Center,
-                            ) { Glyph(LucideIcons.Copy, Palette.TextSecondary, size = 15.dp, description = "Duplikasi") }
+                            ) { Glyph(LucideIcons.Copy, Palette.TextSecondary, size = 16.dp, description = "Duplikasi") }
                             if (projects.size > 1) {
                                 Box(
-                                    Modifier.size(32.dp).clip(CircleShape).clickable {
+                                    Modifier.size(40.dp).clip(CircleShape).clickable {
                                         val rest = CodeStudioStore.delete(context, item.id)
                                         if (activeProject.id == item.id) selectProject(rest.first())
                                         message = "Proyek dihapus"
                                     },
                                     contentAlignment = Alignment.Center,
-                                ) { Glyph(LucideIcons.Trash2, Color(0xFFFF7A88), size = 15.dp, description = "Hapus") }
+                                ) { Glyph(LucideIcons.Trash2, Color(0xFFFF7A88), size = 16.dp, description = "Hapus") }
                             }
                         }
                     }
@@ -825,8 +963,11 @@ fun CodeStudioScreen(
                                         }
                                         if (tag.isNotBlank()) {
                                             val next = insertHtmlSnippet(activeProject.htmlCode, tag)
-                                            persistActive(activeProject.copy(htmlCode = next))
-                                            reloadPreview()
+                                            applyEditWithHistory(
+                                                activeProject.copy(htmlCode = next),
+                                                persist = true,
+                                                reload = true,
+                                            )
                                             showAssetInsertSheet = false
                                             message = "Tag aset \"${asset.title}\" disisipkan"
                                         }
@@ -857,9 +998,26 @@ fun CodeStudioScreen(
             }
         }
 
-        // Export / Use Action Sheet
+        // Settings Sheet (opened from Top Header Setelan icon)
+        if (showSettingsSheet) {
+            CodeModalSheet(title = "Setelan Kanvas & Render", onDismiss = { showSettingsSheet = false }) {
+                SettingsContent(
+                    project = activeProject,
+                    onChange = { next ->
+                        applyEditWithHistory(
+                            next,
+                            persist = true,
+                            reload = true,
+                            coalesceTyping = next.durationSec != activeProject.durationSec,
+                        )
+                    },
+                )
+            }
+        }
+
+        // Single Unified Export Sheet
         if (showExportSheet) {
-            CodeModalSheet(title = "Pakai & Ekspor \"${activeProject.name}\"", onDismiss = { showExportSheet = false }) {
+            CodeModalSheet(title = "Ekspor \"${activeProject.name}\"", onDismiss = { showExportSheet = false }) {
                 ExportChoiceRow(
                     icon = LucideIcons.Film,
                     title = "Masukkan ke Video Editor",
@@ -891,6 +1049,15 @@ fun CodeStudioScreen(
                 ) {
                     showExportSheet = false
                     launchExportGif()
+                }
+                ExportChoiceRow(
+                    icon = LucideIcons.FileText,
+                    title = "Simpan File Kode .HTML",
+                    subtitle = "Simpan kode HTML5 + CSS/JS proyek ini ke penyimpanan perangkat",
+                ) {
+                    showExportSheet = false
+                    val clean = activeProject.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "code_video" }
+                    exportHtmlLauncher.launch("$clean.html")
                 }
             }
         }
@@ -927,7 +1094,7 @@ fun CodeStudioScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFF3E1F24))
                             .clickable { cancelFlag?.set(true) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                         Text("Batal", style = Type.Small.copy(color = Color(0xFFFF7A88), fontWeight = FontWeight.SemiBold))
                     }
@@ -989,10 +1156,10 @@ private fun CodePreviewWebView(
     onJsError: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val latestTime by androidx.compose.runtime.rememberUpdatedState(previewTimeSec)
-    val latestDur by androidx.compose.runtime.rememberUpdatedState(durationSec)
-    val latestOnError by androidx.compose.runtime.rememberUpdatedState(onJsError)
-    val latestOnReady by androidx.compose.runtime.rememberUpdatedState(onWebViewReady)
+    val latestTime by rememberUpdatedState(previewTimeSec)
+    val latestDur by rememberUpdatedState(durationSec)
+    val latestOnError by rememberUpdatedState(onJsError)
+    val latestOnReady by rememberUpdatedState(onWebViewReady)
     var lastLoadedKey by remember { mutableStateOf("") }
     AndroidView(
         factory = { ctx ->
@@ -1057,27 +1224,25 @@ private fun CodeEditorTab(
     htmlCode: String,
     showSnippets: Boolean,
     onCodeChange: (String) -> Unit,
-    onRun: () -> Unit,
     onImportHtml: () -> Unit,
     onPickAsset: () -> Unit,
     onToggleSnippets: () -> Unit,
     onInsertSnippet: (String) -> Unit,
 ) {
     val snippets = remember { CodeStudioStore.snippets() }
-    Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StudioPillAction(LucideIcons.Play, "Jalankan", accent = true, onClick = onRun)
-            StudioPillAction(LucideIcons.Download, "Impor", onClick = onImportHtml)
-            StudioPillAction(LucideIcons.Shapes, "+ Aset", onClick = onPickAsset)
+            StudioPillAction(LucideIcons.Download, "Impor HTML", accent = true, onClick = onImportHtml)
+            StudioPillAction(LucideIcons.ImagePlus, "Aset", onClick = onPickAsset)
             StudioPillAction(LucideIcons.Sparkles, "Snippet", onClick = onToggleSnippets)
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 "${htmlCode.lines().size} baris",
-                style = Type.Tiny.copy(color = Palette.TextSecondary),
+                style = Type.Tiny.copy(color = Palette.TextSecondary, fontFamily = FontFamily.Monospace),
             )
         }
 
@@ -1093,7 +1258,7 @@ private fun CodeEditorTab(
                             .background(Color(0xFF1A363E))
                             .border(1.dp, Palette.Accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                             .clickable { onInsertSnippet(sn.code) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                     ) {
                         Text("+ ${sn.label}", style = Type.Tiny.copy(color = Palette.Accent, fontWeight = FontWeight.SemiBold))
                     }
@@ -1129,100 +1294,47 @@ private fun CodeEditorTab(
 }
 
 @Composable
-private fun TemplatesTab(
-    onApplyTemplate: (io.github.vidpro.core.CodeTemplateSpec) -> Unit,
-) {
-    val templates = remember { CodeStudioStore.starterTemplates() }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("Pilih Template Siap Pakai", style = Type.Small.copy(color = Palette.Text, fontWeight = FontWeight.Bold))
-        templates.forEach { tpl ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Palette.Card)
-                    .border(1.dp, Palette.Divider, RoundedCornerShape(12.dp))
-                    .clickable { onApplyTemplate(tpl) }
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A363E)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Glyph(LucideIcons.FileText, Palette.Accent, size = 18.dp)
-                }
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(tpl.title, style = Type.Small.copy(color = Palette.Text, fontWeight = FontWeight.Bold))
-                        Text(
-                            tpl.badge,
-                            style = Type.Tiny.copy(color = Palette.Accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(Color(0xFF17363F))
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
-                        )
-                    }
-                    Text(tpl.subtitle, style = Type.Tiny.copy(color = Palette.TextSecondary))
-                }
-                Text("Pakai", style = Type.Tiny.copy(color = Palette.Accent, fontWeight = FontWeight.Bold))
-            }
-        }
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF111622))
-                .border(1.dp, Palette.Divider, RoundedCornerShape(12.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("Panduan Singkat JS API", style = Type.Tiny.copy(color = Palette.Accent, fontWeight = FontWeight.Bold))
-            Text(
-                "• window.renderFrame = function(t, dur, progress) { ... } dipanggil deterministik setiap frame ekspor.\n• Animasi CSS (@keyframes) & requestAnimationFrame juga otomatis disinkronkan dengan waktu t.\n• Gunakan tombol '+ Aset' untuk memakai gambar/video/audio dari My Assets.",
-                style = Type.Tiny.copy(color = Palette.TextSecondary, lineHeight = 16.sp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsTab(
+private fun SettingsContent(
     project: CodeProjectSpec,
     onChange: (CodeProjectSpec) -> Unit,
-    onImportHtml: () -> Unit,
-    onExportHtml: () -> Unit,
 ) {
     Column(
         Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(14.dp),
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Rasio Kanvas", style = Type.Tiny.copy(color = Palette.TextSecondary, fontWeight = FontWeight.SemiBold))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AnimCanvasRatio.entries.forEach { ratio ->
                 val on = project.ratioId == ratio.id
-                Box(
+                val ratioIcon = when (ratio) {
+                    AnimCanvasRatio.SQUARE -> LucideIcons.Square
+                    AnimCanvasRatio.PORTRAIT -> LucideIcons.RectangleVertical
+                    AnimCanvasRatio.LANDSCAPE -> LucideIcons.RectangleHorizontal
+                }
+                Row(
                     Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(9.dp))
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(if (on) Palette.Accent else Palette.Card)
+                        .border(1.dp, if (on) Palette.Accent else Palette.Divider, RoundedCornerShape(10.dp))
                         .clickable { onChange(project.copy(ratioId = ratio.id)) }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(ratio.label, style = Type.Tiny.copy(color = if (on) Palette.OnAccent else Palette.Text, fontWeight = FontWeight.SemiBold))
+                    Glyph(ratioIcon, if (on) Palette.OnAccent else Palette.Accent, size = 14.dp)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        ratio.id,
+                        style = Type.Tiny.copy(
+                            color = if (on) Palette.OnAccent else Palette.Text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                        ),
+                    )
                 }
             }
         }
@@ -1234,19 +1346,31 @@ private fun SettingsTab(
                 Box(
                     Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(9.dp))
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(if (on) Palette.Accent else Palette.Card)
-                        .clickable { onChange(project.copy(fps = fps)) }
-                        .padding(vertical = 8.dp),
+                        .border(1.dp, if (on) Palette.Accent else Palette.Divider, RoundedCornerShape(10.dp))
+                        .clickable { onChange(project.copy(fps = fps)) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("$fps FPS", style = Type.Tiny.copy(color = if (on) Palette.OnAccent else Palette.Text, fontWeight = FontWeight.SemiBold))
+                    Text(
+                        "$fps FPS",
+                        style = Type.Tiny.copy(
+                            color = if (on) Palette.OnAccent else Palette.Text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                        ),
+                    )
                 }
             }
         }
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Durasi (${String.format(Locale.US, "%.1f", project.durationSec)}s)", style = Type.Small.copy(color = Palette.Text), modifier = Modifier.width(104.dp))
+            Text(
+                "Durasi (${String.format(Locale.US, "%.1f", project.durationSec)}s)",
+                style = Type.Small.copy(color = Palette.Text),
+                modifier = Modifier.width(104.dp),
+            )
             Slider(
                 value = project.durationSec,
                 onValueChange = { onChange(project.copy(durationSec = (it * 2f).toInt() / 2f)) },
@@ -1261,6 +1385,7 @@ private fun SettingsTab(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(Palette.Card)
+                .border(1.dp, Palette.Divider, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1275,11 +1400,6 @@ private fun SettingsTab(
                 colors = SwitchDefaults.colors(checkedThumbColor = Palette.OnAccent, checkedTrackColor = Palette.Accent),
             )
         }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StudioPillAction(LucideIcons.Download, "Impor .HTML", modifier = Modifier.weight(1f), onClick = onImportHtml)
-            StudioPillAction(LucideIcons.Upload, "Ekspor .HTML", modifier = Modifier.weight(1f), onClick = onExportHtml)
-        }
     }
 }
 
@@ -1293,7 +1413,7 @@ private fun StudioPillAction(
 ) {
     Row(
         modifier
-            .height(36.dp)
+            .height(40.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (accent) Palette.Accent else Palette.Card)
             .border(1.dp, if (accent) Palette.Accent else Palette.Divider, RoundedCornerShape(10.dp))
@@ -1304,7 +1424,15 @@ private fun StudioPillAction(
     ) {
         Glyph(icon, if (accent) Palette.OnAccent else Palette.Text, size = 14.dp)
         Spacer(Modifier.width(5.dp))
-        Text(label, style = Type.Tiny.copy(color = if (accent) Palette.OnAccent else Palette.Text, fontWeight = FontWeight.SemiBold), maxLines = 1)
+        Text(
+            label,
+            style = Type.Tiny.copy(
+                color = if (accent) Palette.OnAccent else Palette.Text,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+            ),
+            maxLines = 1,
+        )
     }
 }
 
@@ -1362,7 +1490,7 @@ private fun CodeModalSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(title, style = Type.Title.copy(fontSize = 16.sp, color = Palette.Text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
                     Glyph(LucideIcons.X, Palette.TextSecondary, size = 18.dp, description = "Tutup")
                 }
             }

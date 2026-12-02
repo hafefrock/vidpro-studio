@@ -82,6 +82,7 @@ object UserAssetStore {
     const val FOLDER_EXPORTS = "Hasil Ekspor"
     const val FOLDER_AI = "AI Director"
     const val FOLDER_CODE_STUDIO = "Code Studio"
+    const val FOLDER_GAMEPLAY = "Gameplay"
 
     private const val VAULT_DIR = "user_assets"
     private const val FILES_SUBDIR = "files"
@@ -121,7 +122,7 @@ object UserAssetStore {
 
     @Synchronized
     fun loadFolders(context: Context): List<String> {
-        val builtIn = listOf(DEFAULT_FOLDER, FOLDER_STUDIO, FOLDER_EXPORTS, FOLDER_AI, FOLDER_CODE_STUDIO)
+        val builtIn = listOf(DEFAULT_FOLDER, FOLDER_STUDIO, FOLDER_EXPORTS, FOLDER_AI, FOLDER_CODE_STUDIO, FOLDER_GAMEPLAY)
         val saved = runCatching {
             val f = foldersFile(context)
             if (f.exists()) parseFoldersJson(f.readText()) else emptyList()

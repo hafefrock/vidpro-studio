@@ -897,13 +897,12 @@ class AnimationAllStagesTest {
 
     @Test
     fun codeStudio_serializationTemplatesAndHarness() {
-        val templates = io.github.vidpro.core.CodeStudioStore.starterTemplates()
-        assertTrue(templates.size >= 5)
-        assertTrue(templates.any { it.transparentBg })
-        assertTrue(templates.all { it.htmlCode.contains("renderFrame") })
+        val starter = io.github.vidpro.core.CodeStudioStore.defaultStarterProject()
+        assertTrue(starter.htmlCode.contains("renderFrame"))
 
         val snippets = io.github.vidpro.core.CodeStudioStore.snippets()
-        assertTrue(snippets.size >= 3)
+        assertEquals(1, snippets.size)
+        assertEquals("raf_render", snippets[0].id)
 
         val sample = listOf(
             io.github.vidpro.core.CodeProjectSpec(
@@ -1068,5 +1067,76 @@ class AnimationAllStagesTest {
             "<html><body>Rigged</body></html>",
             io.github.vidpro.ai.GeminiRestClient.extractTextFromSsePayload(nonSseGeminiPayload),
         )
+    }
+
+    @Test
+    fun gameplayStudio_zipExtractionBridgeAndSerialization() {
+        assertTrue(io.github.vidpro.core.GameplayStore.isSafeZipEntryPath("my-game/index.html"))
+        assertFalse(io.github.vidpro.core.GameplayStore.isSafeZipEntryPath("../escape.html"))
+        assertFalse(io.github.vidpro.core.GameplayStore.isSafeZipEntryPath("/root.html"))
+        assertFalse(io.github.vidpro.core.GameplayStore.isSafeZipEntryPath("assets\\sprite.png"))
+
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("space-runner/"))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("space-runner/index.html"))
+            zos.write("<html><head><title>Space</title></head><body><canvas></canvas></body></html>".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("space-runner/js/main.js"))
+            zos.write("console.log('ok');".toByteArray())
+            zos.closeEntry()
+        }
+
+        val tmpDir = java.nio.file.Files.createTempDirectory("vp_game_test").toFile()
+        try {
+            val (count, totalBytes) = io.github.vidpro.core.GameplayStore.extractZipSafely(
+                java.io.ByteArrayInputStream(baos.toByteArray()),
+                tmpDir,
+            )
+            assertEquals(2, count)
+            assertTrue(totalBytes > 10L)
+            assertEquals("space-runner/index.html", io.github.vidpro.core.GameplayStore.findEntryHtml(tmpDir))
+
+            val spec = io.github.vidpro.core.GameplayProjectSpec(
+                id = "game-test-1",
+                name = "Space Runner",
+                sourceKind = io.github.vidpro.core.GameplaySourceKind.ZIP,
+                dirPath = tmpDir.absolutePath,
+                entryPath = "space-runner/index.html",
+                ratioId = "16:9",
+                fps = 30,
+                muted = true,
+                gamepadEnabled = true,
+                fileCount = count,
+                totalBytes = totalBytes,
+            )
+            assertEquals(
+                "https://game.vidpro.local/g/game-test-1/space-runner/index.html",
+                io.github.vidpro.core.GameplayStore.buildGameUrl(spec),
+            )
+
+            val injected = io.github.vidpro.core.GameplayStore.injectGameplayBridge(
+                "<html><head></head><body></body></html>",
+                spec,
+            )
+            assertTrue(injected.contains("__vp_game_game-test-1__"))
+            assertTrue(injected.contains("window.__VIDPRO_KEY"))
+            assertTrue(injected.contains("window.__VIDPRO_SET_MUTED"))
+            assertTrue(injected.contains("window.__VIDPRO_MUTED = true"))
+
+            val json = io.github.vidpro.core.GameplayStore.serializeJson(listOf(spec))
+            val parsed = io.github.vidpro.core.GameplayStore.parseJson(json)
+            assertEquals(1, parsed.size)
+            assertEquals("game-test-1", parsed[0].id)
+            assertEquals("Space Runner", parsed[0].name)
+            assertEquals(io.github.vidpro.core.GameplaySourceKind.ZIP, parsed[0].sourceKind)
+            assertEquals("16:9", parsed[0].ratioId)
+            assertEquals(30, parsed[0].fps)
+            assertTrue(parsed[0].muted)
+            assertTrue(parsed[0].gamepadEnabled)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }
