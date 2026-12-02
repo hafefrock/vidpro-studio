@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.vidpro.R
+import io.github.vidpro.ai.AiAgentMode
 import io.github.vidpro.ai.AiChatMessage
 import io.github.vidpro.ai.AiChatSession
 import io.github.vidpro.ai.AiDirectorViewModel
@@ -82,8 +83,12 @@ import io.github.vidpro.ai.ChatRole
 import io.github.vidpro.ai.DirectorQuickPrompt
 import io.github.vidpro.ai.DirectorUiState
 import io.github.vidpro.ai.ParsedDirectorBlueprint
+import io.github.vidpro.ai.ParsedHtmlDeliverable
 import io.github.vidpro.ai.SceneBlueprintBuilder
 import io.github.vidpro.core.CharacterSpec
+import io.github.vidpro.core.CodeProjectSpec
+import io.github.vidpro.core.CodeStudioStore
+import io.github.vidpro.core.GameplayStore
 import io.github.vidpro.ui.Glyph
 import io.github.vidpro.ui.LucideIcons
 import io.github.vidpro.ui.Palette
@@ -97,6 +102,8 @@ fun AiDirectorScreen(
     onBack: () -> Unit,
     onOpenAnimationDraft: (charId: String) -> Unit,
     onOpenVideoProject: (projectPath: String) -> Unit,
+    onOpenCodeStudio: (projectId: String) -> Unit = {},
+    onOpenGameplay: (gameId: String) -> Unit = {},
     vm: AiDirectorViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -105,6 +112,7 @@ fun AiDirectorScreen(
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val activeSessionId by vm.activeSessionId.collectAsStateWithLifecycle()
     val activeModelId by vm.activeModelId.collectAsStateWithLifecycle()
+    val agentMode by vm.agentMode.collectAsStateWithLifecycle()
     val pendingImagePath by vm.pendingImagePath.collectAsStateWithLifecycle()
     val applyingBlueprintId by vm.applyingBlueprintId.collectAsStateWithLifecycle()
     val availableDrafts by vm.availableDrafts.collectAsStateWithLifecycle()
@@ -185,8 +193,14 @@ fun AiDirectorScreen(
                 hasMessages = messages.isNotEmpty(),
                 hasApiKey = hasKey,
                 activeModelId = activeModelId,
+                agentMode = agentMode,
                 sessionCount = sessions.size,
                 onBack = onBack,
+                onToggleAgentMode = {
+                    val next = if (agentMode == AiAgentMode.ANTIGRAVITY) AiAgentMode.DIRECTOR else AiAgentMode.ANTIGRAVITY
+                    vm.setAgentMode(next)
+                    toastMsg = "Mode aktif: ${next.label}"
+                },
                 onOpenHistory = { showSessionsSheet = true },
                 onOpenApiKey = { showApiKeySheet = true },
                 onReset = { vm.startNewSession() },
@@ -202,8 +216,12 @@ fun AiDirectorScreen(
                     DirectorEmptyState(
                         hasApiKey = hasKey,
                         activeModelId = activeModelId,
+                        agentMode = agentMode,
                         pinnedLockerCount = pinnedProfiles.size,
                         totalLockerCount = lockerProfiles.size,
+                        onSelectAgentMode = { next ->
+                            vm.setAgentMode(next)
+                        },
                         onOpenApiKey = { showApiKeySheet = true },
                         onOpenDraftPicker = ::openDraftPicker,
                         onOpenCharacterLocker = ::openCharacterLocker,
@@ -224,6 +242,7 @@ fun AiDirectorScreen(
                         items(messages, key = { it.id }) { msg ->
                             ChatBubble(
                                 message = msg,
+                                agentMode = agentMode,
                                 applyingBlueprintId = applyingBlueprintId,
                                 onCopy = { copyToClipboard(msg.text) },
                                 onCopyJson = { json -> copyToClipboard(json) },
@@ -241,6 +260,24 @@ fun AiDirectorScreen(
                                         onSuccess = onOpenVideoProject,
                                         onError = { err -> toastMsg = err },
                                     )
+                                },
+                                onOpenHtmlInCodeStudio = { html ->
+                                    val saved = CodeStudioStore.save(
+                                        context,
+                                        CodeProjectSpec(
+                                            name = html.title,
+                                            htmlCode = html.rawHtml,
+                                        ),
+                                    )
+                                    onOpenCodeStudio(saved.id)
+                                },
+                                onOpenHtmlInGameplay = { html ->
+                                    val saved = GameplayStore.importFromHtmlContent(
+                                        context = context,
+                                        name = html.title,
+                                        htmlCode = html.rawHtml,
+                                    )
+                                    onOpenGameplay(saved.id)
                                 },
                                 onRetry = { vm.retryLast() },
                                 onOpenApiKey = { showApiKeySheet = true },
@@ -345,12 +382,15 @@ private fun DirectorTopBar(
     hasMessages: Boolean,
     hasApiKey: Boolean,
     activeModelId: String,
+    agentMode: AiAgentMode,
     sessionCount: Int,
     onBack: () -> Unit,
+    onToggleAgentMode: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenApiKey: () -> Unit,
     onReset: () -> Unit,
 ) {
+    val isAntigravity = agentMode == AiAgentMode.ANTIGRAVITY
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -380,10 +420,22 @@ private fun DirectorTopBar(
             modifier = Modifier
                 .size(32.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Brush.linearGradient(listOf(Palette.Accent, Palette.EffectClip))),
+                .background(
+                    Brush.linearGradient(
+                        if (isAntigravity) {
+                            listOf(Palette.EffectClip, Palette.Accent)
+                        } else {
+                            listOf(Palette.Accent, Palette.EffectClip)
+                        },
+                    ),
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(LucideIcons.Sparkles, Color.White, size = 16.dp)
+            Glyph(
+                if (isAntigravity) LucideIcons.WandSparkles else LucideIcons.Sparkles,
+                Color.White,
+                size = 16.dp,
+            )
         }
 
         Spacer(Modifier.width(8.dp))
@@ -394,7 +446,7 @@ private fun DirectorTopBar(
                 .clickable(onClick = onOpenApiKey),
         ) {
             Text(
-                text = stringResource(R.string.ai_director_title),
+                text = if (isAntigravity) "Agent Antigravity" else stringResource(R.string.ai_director_title),
                 style = Type.Title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -408,6 +460,37 @@ private fun DirectorTopBar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+
+        Row(
+            modifier = Modifier
+                .height(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (isAntigravity) Palette.EffectClip.copy(alpha = 0.22f) else Palette.Card)
+                .border(
+                    1.dp,
+                    if (isAntigravity) Palette.EffectClip else Palette.Divider,
+                    RoundedCornerShape(9.dp),
+                )
+                .clickable(onClick = onToggleAgentMode)
+                .padding(horizontal = 8.dp)
+                .testTag("ai_agent_mode_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(
+                image = if (isAntigravity) LucideIcons.WandSparkles else LucideIcons.Sparkles,
+                tint = if (isAntigravity) Palette.Accent else Palette.TextSecondary,
+                size = 12.dp,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = agentMode.shortBadge,
+                color = if (isAntigravity) Palette.Text else Palette.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        Spacer(Modifier.width(4.dp))
 
         Box(
             modifier = Modifier
@@ -490,14 +573,17 @@ private fun DirectorTopBar(
 private fun DirectorEmptyState(
     hasApiKey: Boolean,
     activeModelId: String,
+    agentMode: AiAgentMode,
     pinnedLockerCount: Int,
     totalLockerCount: Int,
+    onSelectAgentMode: (AiAgentMode) -> Unit,
     onOpenApiKey: () -> Unit,
     onOpenDraftPicker: () -> Unit,
     onOpenCharacterLocker: () -> Unit,
     onPickPrompt: (DirectorQuickPrompt) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isAntigravity = agentMode == AiAgentMode.ANTIGRAVITY
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -535,20 +621,78 @@ private fun DirectorEmptyState(
             }
         }
 
+        // Agent selector pill bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Palette.Panel)
+                .border(1.dp, Palette.Divider, RoundedCornerShape(14.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AiAgentMode.entries.forEach { mode ->
+                val selected = agentMode == mode
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) Palette.Accent.copy(alpha = 0.18f) else Color.Transparent)
+                        .border(
+                            width = if (selected) 1.dp else 0.dp,
+                            color = if (selected) Palette.Accent else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onSelectAgentMode(mode) }
+                        .testTag("ai_empty_agent_${mode.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Glyph(
+                        image = if (mode == AiAgentMode.ANTIGRAVITY) LucideIcons.WandSparkles else LucideIcons.Sparkles,
+                        tint = if (selected) Palette.Accent else Palette.TextSecondary,
+                        size = 14.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = mode.label,
+                        color = if (selected) Palette.Text else Palette.TextSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(
                     Brush.linearGradient(
-                        listOf(
-                            Color(0xFF0E252B),
-                            Color(0xFF1A1730),
-                            Palette.Panel,
-                        ),
+                        if (isAntigravity) {
+                            listOf(
+                                Color(0xFF1E1436),
+                                Color(0xFF0E2534),
+                                Palette.Panel,
+                            )
+                        } else {
+                            listOf(
+                                Color(0xFF0E252B),
+                                Color(0xFF1A1730),
+                                Palette.Panel,
+                            )
+                        },
                     ),
                 )
-                .border(1.dp, Palette.Accent.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
+                .border(
+                    1.dp,
+                    if (isAntigravity) Palette.EffectClip.copy(alpha = 0.45f) else Palette.Accent.copy(alpha = 0.30f),
+                    RoundedCornerShape(18.dp),
+                )
                 .padding(18.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -556,15 +700,21 @@ private fun DirectorEmptyState(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Palette.Accent.copy(alpha = 0.20f)),
+                        .background(
+                            if (isAntigravity) Palette.EffectClip.copy(alpha = 0.24f) else Palette.Accent.copy(alpha = 0.20f),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Glyph(LucideIcons.Clapperboard, Palette.Accent, size = 20.dp)
+                    Glyph(
+                        if (isAntigravity) LucideIcons.WandSparkles else LucideIcons.Clapperboard,
+                        Palette.Accent,
+                        size = 20.dp,
+                    )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "Sutradara, Dubbing & Storyboard",
+                        text = if (isAntigravity) "Agent Antigravity (Otonom)" else "Sutradara, Dubbing & Storyboard",
                         color = Palette.Text,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -581,7 +731,11 @@ private fun DirectorEmptyState(
 
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Susun storyboard lengkap dengan dubbing TTS, subtitle, lip-sync, transisi, SFX, revisi draft studio, dan profil karakter konsisten.",
+                text = if (isAntigravity) {
+                    "Agen otonom multi-studio: susun rencana kerja otomatis, buat game HTML5 interaktif, animasi Canvas/WebGL untuk Code Studio, atau storyboard dubbing & rig karakter 2D."
+                } else {
+                    "Susun storyboard lengkap dengan dubbing TTS, subtitle, lip-sync, transisi, SFX, revisi draft studio, dan profil karakter konsisten."
+                },
                 style = Type.Body,
                 color = Palette.DockText,
                 lineHeight = 20.sp,
@@ -591,10 +745,17 @@ private fun DirectorEmptyState(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                CapabilityChip("Dubbing + Lip-Sync")
-                CapabilityChip("Transisi & SFX")
-                CapabilityChip("Character Locker")
-                CapabilityChip("Revisi Draft")
+                if (isAntigravity) {
+                    CapabilityChip("Rencana -> Eksekusi")
+                    CapabilityChip("Game HTML5")
+                    CapabilityChip("Code Studio")
+                    CapabilityChip("Storyboard & Rig")
+                } else {
+                    CapabilityChip("Dubbing + Lip-Sync")
+                    CapabilityChip("Transisi & SFX")
+                    CapabilityChip("Character Locker")
+                    CapabilityChip("Revisi Draft")
+                }
             }
         }
 
@@ -689,7 +850,12 @@ private fun DirectorEmptyState(
             modifier = Modifier.padding(top = 4.dp),
         )
 
-        AnimationKnowledgePack.quickPrompts.forEach { item ->
+        val activeQuickPrompts = if (isAntigravity) {
+            AnimationKnowledgePack.antigravityQuickPrompts
+        } else {
+            AnimationKnowledgePack.quickPrompts
+        }
+        activeQuickPrompts.forEach { item ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -752,11 +918,14 @@ private fun CapabilityChip(label: String) {
 @Composable
 private fun ChatBubble(
     message: AiChatMessage,
+    agentMode: AiAgentMode,
     applyingBlueprintId: String?,
     onCopy: () -> Unit,
     onCopyJson: (String) -> Unit,
     onApplyBlueprint: (ParsedDirectorBlueprint, replaceId: String?) -> Unit,
     onApplyStoryboard: (ParsedDirectorBlueprint) -> Unit,
+    onOpenHtmlInCodeStudio: (ParsedHtmlDeliverable) -> Unit,
+    onOpenHtmlInGameplay: (ParsedHtmlDeliverable) -> Unit,
     onRetry: () -> Unit,
     onOpenApiKey: () -> Unit,
 ) {
@@ -764,6 +933,13 @@ private fun ChatBubble(
     val blueprints = remember(message.text, message.isStreaming, message.isError, isUser) {
         if (!isUser && !message.isStreaming && !message.isError) {
             SceneBlueprintBuilder.parseBlueprintsFromMessage(message.text)
+        } else {
+            emptyList()
+        }
+    }
+    val htmlDeliverables = remember(message.text, message.isStreaming, message.isError, isUser) {
+        if (!isUser && !message.isStreaming && !message.isError) {
+            SceneBlueprintBuilder.extractHtmlBlocksFromMessage(message.text)
         } else {
             emptyList()
         }
@@ -814,14 +990,23 @@ private fun ChatBubble(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val showAntigravityLabel = agentMode == AiAgentMode.ANTIGRAVITY || htmlDeliverables.isNotEmpty()
                         Glyph(
-                            image = if (message.isError) LucideIcons.TriangleAlert else LucideIcons.Sparkles,
+                            image = when {
+                                message.isError -> LucideIcons.TriangleAlert
+                                showAntigravityLabel -> LucideIcons.WandSparkles
+                                else -> LucideIcons.Sparkles
+                            },
                             tint = if (message.isError) Palette.Danger else Palette.Accent,
                             size = 14.dp,
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (message.isError) "Perlu Perhatian" else "AI Director",
+                            text = when {
+                                message.isError -> "Perlu Perhatian"
+                                showAntigravityLabel -> "Agent Antigravity"
+                                else -> "AI Director"
+                            },
                             color = if (message.isError) Palette.Danger else Palette.Accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -892,7 +1077,11 @@ private fun ChatBubble(
                         color = Palette.Accent,
                     )
                     Text(
-                        text = "Menyusun jawaban Animation...",
+                        text = if (agentMode == AiAgentMode.ANTIGRAVITY) {
+                            "Agent Antigravity merancang & menulis..."
+                        } else {
+                            "Menyusun jawaban Animation..."
+                        },
                         style = Type.Small,
                     )
                 }
@@ -919,6 +1108,20 @@ private fun ChatBubble(
                             onCopyJson = { onCopyJson(bp.rawJson) },
                             onApplyDraft = { replaceId -> onApplyBlueprint(bp, replaceId) },
                             onApplyStoryboard = { onApplyStoryboard(bp) },
+                        )
+                    }
+                }
+            }
+
+            if (htmlDeliverables.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    htmlDeliverables.forEach { html ->
+                        AntigravityHtmlCard(
+                            deliverable = html,
+                            onCopyHtml = { onCopyJson(html.rawHtml) },
+                            onOpenCodeStudio = { onOpenHtmlInCodeStudio(html) },
+                            onOpenGameplay = { onOpenHtmlInGameplay(html) },
                         )
                     }
                 }
@@ -1240,6 +1443,142 @@ private fun DirectorBlueprintCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AntigravityHtmlCard(
+    deliverable: ParsedHtmlDeliverable,
+    onCopyHtml: () -> Unit,
+    onOpenCodeStudio: () -> Unit,
+    onOpenGameplay: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.Card)
+            .border(1.dp, Palette.EffectClip.copy(alpha = 0.48f), RoundedCornerShape(12.dp))
+            .padding(12.dp)
+            .testTag("ai_html_card_${deliverable.id}"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Glyph(LucideIcons.SquarePlay, Palette.Accent, size = 15.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Kode HTML5 Antigravity",
+                    color = Palette.Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0x1F28D17C))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "${deliverable.lineCount} baris",
+                    color = Color(0xFF28D17C),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = deliverable.title,
+            color = Palette.Text,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Siap dijalankan di Gameplay Studio atau diedit/ekspor di Code Studio.",
+            color = Palette.TextSecondary,
+            fontSize = 12.sp,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Palette.Panel)
+                    .border(1.dp, Palette.Divider, RoundedCornerShape(9.dp))
+                    .clickable(onClick = onCopyHtml)
+                    .padding(horizontal = 10.dp)
+                    .testTag("ai_html_copy_${deliverable.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(LucideIcons.Copy, Palette.TextSecondary, size = 13.dp)
+                Spacer(Modifier.width(4.dp))
+                Text("HTML", color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Palette.Panel)
+                    .border(1.dp, Palette.Accent.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                    .clickable(onClick = onOpenCodeStudio)
+                    .padding(horizontal = 8.dp)
+                    .testTag("ai_html_codestudio_${deliverable.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Glyph(LucideIcons.SquarePlay, Palette.Accent, size = 13.dp)
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "Code Studio",
+                    color = Palette.Text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Palette.Accent)
+                    .clickable(onClick = onOpenGameplay)
+                    .padding(horizontal = 8.dp)
+                    .testTag("ai_html_gameplay_${deliverable.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Glyph(LucideIcons.Play, Palette.OnAccent, size = 13.dp)
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "Gameplay",
+                    color = Palette.OnAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

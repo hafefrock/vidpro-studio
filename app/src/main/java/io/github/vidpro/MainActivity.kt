@@ -48,7 +48,7 @@ import org.json.JSONObject
 sealed interface Screen {
     data object Home : Screen
     data object AiDirector : Screen
-    data object Gameplay : Screen
+    data class Gameplay(val initialGameId: String? = null) : Screen
     data class CodeStudio(val initialProjectId: String? = null) : Screen
     data class CharacterStudio(val initialCharId: String? = null) : Screen
     /** The editor on a project; [incoming] are files to add to its main track first. */
@@ -120,7 +120,7 @@ private fun App(shared: List<Uri>, consumeShared: () -> Unit) {
                 open = { path, incoming, then -> screen = Screen.Editor(path, incoming, then) },
                 onOpenCharacterStudio = { charId -> screen = Screen.CharacterStudio(initialCharId = charId) },
                 onOpenAiDirector = { screen = Screen.AiDirector },
-                onOpenGameplay = { screen = Screen.Gameplay },
+                onOpenGameplay = { screen = Screen.Gameplay() },
                 onOpenCodeStudio = { projectId -> screen = Screen.CodeStudio(initialProjectId = projectId) },
                 onUseAssetInNewVideo = { asset ->
                     scope.launch {
@@ -176,26 +176,61 @@ private fun App(shared: List<Uri>, consumeShared: () -> Unit) {
                 onBack = { screen = Screen.Home },
                 onOpenAnimationDraft = { charId -> screen = Screen.CharacterStudio(initialCharId = charId) },
                 onOpenVideoProject = { projectPath -> screen = Screen.Editor(projectPath, emptyList(), then = null) },
+                onOpenCodeStudio = { projectId -> screen = Screen.CodeStudio(initialProjectId = projectId) },
+                onOpenGameplay = { gameId -> screen = Screen.Gameplay(initialGameId = gameId) },
             )
-            Screen.Gameplay -> io.github.vidpro.ui.gameplay.GameplayScreen(
+            is Screen.Gameplay -> io.github.vidpro.ui.gameplay.GameplayScreen(
+                initialGameId = s.initialGameId,
                 onBack = { screen = Screen.Home },
-                onOpenInVideoEditor = { mp4File, title, ratio ->
+                onOpenInVideoEditor = { mp4File, title, ratio, editorMode, highlightMomentsMs ->
                     scope.launch {
                         val proj = withContext(Threads.commands) {
-                            val (pw, ph) = when (ratio) {
-                                io.github.vidpro.core.AnimCanvasRatio.PORTRAIT -> 1080u to 1920u
-                                io.github.vidpro.core.AnimCanvasRatio.LANDSCAPE -> 1920u to 1080u
-                                io.github.vidpro.core.AnimCanvasRatio.SQUARE -> 1080u to 1080u
+                            val (pw, ph) = if (editorMode == io.github.vidpro.ui.gameplay.GameplayEditorMode.SHORTS_BLUR_9_16) {
+                                1080u to 1920u
+                            } else {
+                                when (ratio) {
+                                    io.github.vidpro.core.AnimCanvasRatio.PORTRAIT -> 1080u to 1920u
+                                    io.github.vidpro.core.AnimCanvasRatio.LANDSCAPE -> 1920u to 1080u
+                                    io.github.vidpro.core.AnimCanvasRatio.SQUARE -> 1080u to 1080u
+                                }
                             }
                             val p = createProject(nextCharDraftName(title), pw, ph, 30u)
                             val session = MobileSession.open(p.path)
                             try {
+                                if (editorMode == io.github.vidpro.ui.gameplay.GameplayEditorMode.SHORTS_BLUR_9_16) {
+                                    session.setBackground(
+                                        JSONObject().put("kind", "blur").put("blur", 65.0).toString(),
+                                    )
+                                }
                                 if (mp4File.isFile) {
                                     val mediaDir = session.projectMediaDir().apply { mkdirs() }
                                     val dst = io.github.vidpro.engine.Media.uniqueFile(mediaDir, mp4File.name)
                                     mp4File.copyTo(dst, overwrite = true)
                                     val imported = session.import(dst.absolutePath)
                                     session.addToMain(listOf(imported.id), 0L)
+
+                                    if (highlightMomentsMs.isNotEmpty()) {
+                                        val sortedMarksUs = highlightMomentsMs
+                                            .map { it * 1000L }
+                                            .filter { it > 400_000L }
+                                            .sorted()
+                                        var lastSplitUs = 0L
+                                        for (markUs in sortedMarksUs) {
+                                            if (markUs - lastSplitUs < 400_000L) continue
+                                            val currentMainClips = session.view().rows
+                                                .firstOrNull { it.kind == io.github.vidpro.core.RowKind.MAIN }
+                                                ?.clips
+                                                .orEmpty()
+                                            val targetClip = currentMainClips.firstOrNull { clip ->
+                                                val endUs = clip.startUs + clip.durationUs
+                                                markUs >= clip.startUs + 400_000L && markUs <= endUs - 400_000L
+                                            }
+                                            if (targetClip != null) {
+                                                session.split(listOf(targetClip.id), markUs)
+                                                lastSplitUs = markUs
+                                            }
+                                        }
+                                    }
                                 }
                                 session.save()
                             } finally {
@@ -234,6 +269,20 @@ private fun App(shared: List<Uri>, consumeShared: () -> Unit) {
                             p
                         }
                         screen = Screen.Editor(proj.path, emptyList(), then = null)
+                    }
+                },
+                onOpenInGameplay = { codeProject ->
+                    scope.launch {
+                        val saved = withContext(Threads.commands) {
+                            io.github.vidpro.core.GameplayStore.importFromHtmlContent(
+                                context = context.applicationContext,
+                                name = codeProject.name,
+                                htmlCode = codeProject.htmlCode,
+                                ratioId = codeProject.ratioId,
+                                fps = codeProject.fps,
+                            )
+                        }
+                        screen = Screen.Gameplay(initialGameId = saved.id)
                     }
                 },
             )

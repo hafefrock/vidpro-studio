@@ -40,11 +40,38 @@ object AnimationKnowledgePack {
         ),
     )
 
+    val antigravityQuickPrompts: List<DirectorQuickPrompt> = listOf(
+        DirectorQuickPrompt(
+            id = "ag_html_game",
+            label = "Buat Game HTML5 Arcade (Siap Gameplay)",
+            prompt = "Sebagai Agent Antigravity, susun rencana singkat lalu buatkan 1 file lengkap ```html ... ``` game arcade neon 9:16 yang seru dimainkan (kontrol tombol Panah/WASD, sentuh layar, dan Gamepad API, plus efek suara WebAudio tanpa aset eksternal).",
+        ),
+        DirectorQuickPrompt(
+            id = "ag_html_anim",
+            label = "Animasi Kode Canvas/WebGL (Code Studio)",
+            prompt = "Sebagai Agent Antigravity, buat animasi visual cyberpunk/partikel dalam tepat 1 blok ```html ... ``` lengkap dengan hook window.VIDPRO_SET_TIME(tSec) dan loop requestAnimationFrame agar mulus dirender di Code Studio.",
+        ),
+        DirectorQuickPrompt(
+            id = "ag_storyboard_auto",
+            label = "Agen Storyboard Video Otomatis",
+            prompt = "Sebagai Agent Antigravity, rancang alur 4 scene lalu keluarkan 1 JSON mode \"storyboard\" 9:16 lengkap dengan dialogue Indonesia, voiceId, sfx, cameraPresetId, dan transitionIn siap jadi video.",
+        ),
+        DirectorQuickPrompt(
+            id = "ag_rig_combo",
+            label = "Agen Desain Karakter & Rig 2D",
+            prompt = "Sebagai Agent Antigravity, rancang karakter hero futuristik lalu keluarkan 1 JSON mode \"rig\" lengkap dengan appearance, expression, dan keyframes RigPose yang dinamis.",
+        ),
+    )
+
     fun buildSystemInstruction(
         customInstruction: String,
         pinnedLockerProfiles: List<LockerCharacterProfile> = emptyList(),
+        agentMode: AiAgentMode = AiAgentMode.DIRECTOR,
     ): String {
         val sb = StringBuilder(SYSTEM_INSTRUCTION)
+        if (agentMode == AiAgentMode.ANTIGRAVITY) {
+            sb.append("\n\n").append(ANTIGRAVITY_SYSTEM_ADDON)
+        }
         val lockerBlock = CharacterLockerStore.buildContextPrompt(pinnedLockerProfiles)
         if (lockerBlock.isNotBlank()) {
             sb.append("\n\n").append(lockerBlock)
@@ -55,6 +82,20 @@ object AnimationKnowledgePack {
         }
         return sb.toString()
     }
+
+    private val ANTIGRAVITY_SYSTEM_ADDON: String = """
+        === MODE AKTIF: AGENT ANTIGRAVITY (AGEN OTONOM MULTI-STUDIO) ===
+        Kamu sekarang beroperasi sebagai **Agent Antigravity**, agen kreatif dan coding otonom di dalam Vidpro studio.
+        Pola kerja wajib Agent Antigravity:
+        1. **Rencana Singkat**: Mulai jawaban dengan bagian ringkas `[Rencana Antigravity]` (2-4 poin langkah konkret yang dipilih sesuai tujuan user).
+        2. **Eksekusi Multi-Studio**: Pilih format output yang paling tepat dan siap dieksekusi langsung oleh aplikasi:
+           - Jika tugas berupa video storyboard, animasi frame, atau karakter rig 2D -> keluarkan tepat 1 blok ```json ... ``` sesuai skema Vidpro studio.
+           - Jika tugas berupa game interaktif, simulasi fisika, shader/Canvas2D/WebGL, atau animasi kode HTML5 -> keluarkan tepat 1 blok ```html ... ``` self-contained (tanpa dependensi file eksternal yang tidak tersedia offline).
+        3. **Standar Kode HTML5 Antigravity**:
+           - Selalu sertakan `<title>...</title>`, CSS `html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#090B10; }`, dan `<canvas>` full-viewport responsif.
+           - Untuk game HTML5 (Gameplay Studio): dukung keyboard (`ArrowUp/Down/Left/Right`, `W/A/S/D`, `Space`), kontrol sentuh (`touchstart`/`pointerdown`), dan polling `navigator.getGamepads()` serta WebAudio API sintetis (tanpa file mp3 eksternal).
+           - Untuk animasi Code Studio: dukung fungsi opsional `window.VIDPRO_SET_TIME = function(tSec) { ... }` agar bisa dirender deterministik per frame saat ekspor video, tetap berjalan otomatis lewat `requestAnimationFrame` saat dipratinjau.
+    """.trimIndent()
 
     val SYSTEM_INSTRUCTION: String = """
         Kamu adalah **AI Director** untuk aplikasi editor video & animasi **Vidpro studio**.

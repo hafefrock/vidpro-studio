@@ -12,10 +12,36 @@ data class AiModelOption(
     val isBuiltIn: Boolean = false,
 )
 
+enum class AiAgentMode(
+    val id: String,
+    val label: String,
+    val shortBadge: String,
+    val description: String,
+) {
+    DIRECTOR(
+        id = "director",
+        label = "AI Director",
+        shortBadge = "Standar",
+        description = "Asisten chat & pembuat blueprint animasi Vidpro",
+    ),
+    ANTIGRAVITY(
+        id = "antigravity",
+        label = "Agent Antigravity",
+        shortBadge = "Antigravity",
+        description = "Agen otonom multi-studio: susun rencana, storyboard video, karakter, & kode HTML5 game",
+    );
+
+    companion object {
+        fun fromId(raw: String?): AiAgentMode =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: DIRECTOR
+    }
+}
+
 object ApiKeyStore {
     private const val PREFS_NAME = "capcraft_ai_prefs"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
     private const val KEY_SELECTED_MODEL = "selected_model_id"
+    private const val KEY_SELECTED_AGENT_MODE = "selected_agent_mode"
     private const val KEY_CUSTOM_MODELS = "custom_models_json"
     private const val KEY_TOKEN_SAVER = "ai_token_saver_enabled"
     private const val KEY_CUSTOM_INSTRUCTION = "ai_custom_instruction"
@@ -30,24 +56,19 @@ object ApiKeyStore {
             isBuiltIn = true,
         ),
         AiModelOption(
-            id = "gemini-2.5-flash",
-            label = "Gemini 2.5 Flash",
-            description = "Seimbang untuk chat & blueprint",
-            isBuiltIn = true,
-        ),
-        AiModelOption(
-            id = "gemini-2.5-pro",
-            label = "Gemini 2.5 Pro",
-            description = "Penalaran mendalam & kompleks",
-            isBuiltIn = true,
-        ),
-        AiModelOption(
             id = "gemini-3.8-flash",
             label = "Gemini 3.8 Flash",
             description = "Generasi 3.x serbaguna",
             isBuiltIn = true,
         ),
     )
+
+    fun isRemovedModelId(rawId: String): Boolean {
+        val id = sanitizeModelId(rawId).lowercase()
+        return id == "gemini-2.5-flash" ||
+            id == "gemini-2.5-pro" ||
+            id.startsWith("gemini-2.5-")
+    }
 
     fun getSavedUserApiKey(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -83,14 +104,34 @@ object ApiKeyStore {
 
     fun getSelectedModelId(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID)?.trim()
-            ?.takeIf { it.isNotEmpty() } ?: DEFAULT_MODEL_ID
+        val saved = prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID)?.trim().orEmpty()
+        if (saved.isEmpty() || isRemovedModelId(saved)) {
+            if (isRemovedModelId(saved)) {
+                prefs.edit().putString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID).apply()
+            }
+            return DEFAULT_MODEL_ID
+        }
+        return saved
     }
 
     fun saveSelectedModelId(context: Context, modelId: String) {
-        val cleaned = sanitizeModelId(modelId).ifBlank { DEFAULT_MODEL_ID }
+        val cleaned = sanitizeModelId(modelId)
+            .takeIf { it.isNotBlank() && !isRemovedModelId(it) }
+            ?: DEFAULT_MODEL_ID
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_SELECTED_MODEL, cleaned).apply()
+    }
+
+    fun getSelectedAgentMode(context: Context): AiAgentMode {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return AiAgentMode.fromId(prefs.getString(KEY_SELECTED_AGENT_MODE, AiAgentMode.DIRECTOR.id))
+    }
+
+    fun saveSelectedAgentMode(context: Context, mode: AiAgentMode) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SELECTED_AGENT_MODE, mode.id)
+            .apply()
     }
 
     fun isTokenSaverEnabled(context: Context): Boolean =
@@ -134,6 +175,16 @@ object ApiKeyStore {
         return getAllModels(context).firstOrNull { it.id == id }?.label ?: id
     }
 
+    fun getSelectedSummaryLabel(context: Context): String {
+        val modelLabel = getSelectedModelLabel(context)
+        val agent = getSelectedAgentMode(context)
+        return if (agent == AiAgentMode.ANTIGRAVITY) {
+            "${agent.label} • $modelLabel"
+        } else {
+            modelLabel
+        }
+    }
+
     fun addCustomModel(
         context: Context,
         rawId: String,
@@ -141,7 +192,7 @@ object ApiKeyStore {
         rawDescription: String = "Model kustom",
     ): Boolean {
         val id = sanitizeModelId(rawId)
-        if (id.isBlank()) return false
+        if (id.isBlank() || isRemovedModelId(id)) return false
         if (BUILTIN_MODELS.any { it.id == id }) {
             saveSelectedModelId(context, id)
             return true
@@ -190,7 +241,7 @@ object ApiKeyStore {
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = sanitizeModelId(o.optString("id"))
-            if (id.isBlank()) return@mapNotNull null
+            if (id.isBlank() || isRemovedModelId(id)) return@mapNotNull null
             AiModelOption(
                 id = id,
                 label = o.optString("label").ifBlank { id },

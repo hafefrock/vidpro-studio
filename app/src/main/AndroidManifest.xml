@@ -49,5 +49,9 @@
             android:name=".engine.ExportService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".ai.mcp.VidproMcpService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

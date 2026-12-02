@@ -19,10 +19,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -86,6 +86,7 @@ import io.github.vidpro.core.RigPresetId
 import io.github.vidpro.core.RigSettings
 import io.github.vidpro.core.UserAssetStore
 import io.github.vidpro.engine.Threads
+import io.github.vidpro.ui.Gamepad2Icon
 import io.github.vidpro.ui.Glyph
 import io.github.vidpro.ui.LucideIcons
 import io.github.vidpro.ui.Palette
@@ -112,6 +113,7 @@ fun CodeStudioScreen(
     initialProjectId: String? = null,
     onBack: () -> Unit,
     onOpenInVideoEditor: (CharacterSpec) -> Unit,
+    onOpenInGameplay: (CodeProjectSpec) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -555,10 +557,10 @@ fun CodeStudioScreen(
                 Spacer(Modifier.width(4.dp))
             }
 
-            // 2. Centered Video Preview Stage
+            // 2. Centered Video Preview Stage (bounded safely for 16:9 in Portrait)
             val ratio = activeProject.canvasRatio
             val aspect = (ratio.widthPx.toFloat() / ratio.heightPx.toFloat()).coerceIn(0.45f, 1.9f)
-            Box(
+            BoxWithConstraints(
                 Modifier
                     .fillMaxWidth()
                     .height(216.dp)
@@ -566,10 +568,14 @@ fun CodeStudioScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val safeH = maxHeight.coerceAtLeast(60.dp)
+                val availRatio = maxWidth / safeH
+                val stageW = if (availRatio > aspect) safeH * aspect else maxWidth
+                val stageH = if (availRatio > aspect) safeH else maxWidth / aspect
                 Box(
                     Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(aspect, matchHeightConstraintsFirst = true)
+                        .width(stageW)
+                        .height(stageH)
                         .clip(RoundedCornerShape(10.dp))
                         .border(1.dp, Palette.Divider, RoundedCornerShape(10.dp)),
                 ) {
@@ -1049,6 +1055,15 @@ fun CodeStudioScreen(
                 ) {
                     showExportSheet = false
                     launchExportGif()
+                }
+                ExportChoiceRow(
+                    icon = Gamepad2Icon,
+                    title = "Uji di Gameplay Studio",
+                    subtitle = "Mainkan HTML ini dengan kontrol gamepad layar & rekam video",
+                ) {
+                    showExportSheet = false
+                    persistActive()
+                    onOpenInGameplay(activeProject)
                 }
                 ExportChoiceRow(
                     icon = LucideIcons.FileText,

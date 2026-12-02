@@ -1,13 +1,9 @@
 package io.github.vidpro.ui.gameplay
 
-import android.annotation.SuppressLint
-import android.graphics.Color as AndroidColor
-import android.webkit.ConsoleMessage
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,25 +14,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -45,17 +37,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -64,8 +54,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import io.github.vidpro.core.AnimCanvasRatio
+import io.github.vidpro.core.GameplayControlSlot
+import io.github.vidpro.core.GameplayDetectedControls
 import io.github.vidpro.core.GameplayProjectSpec
 import io.github.vidpro.core.GameplayRecorder
 import io.github.vidpro.core.GameplaySourceKind
@@ -79,47 +71,65 @@ import io.github.vidpro.ui.Type
 import io.github.vidpro.ui.common.Toast
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * **Gameplay Studio**: Import standalone HTML5 games or bundled `.zip` web games, play them offline
- * inside a sandboxed virtual host with optional on-screen gamepad controls, and capture clean
- * gameplay footage directly to MP4, My Assets, or the Video Editor timeline.
+ * **Gameplay Studio**: Import standalone HTML5 games or large `.zip` web game bundles, play them
+ * offline inside a full-resolution virtual display (keeping Portrait ergonomics even for 16:9 or
+ * shrunk preview stages), auto-sync with standard W3C Gamepad API & Keyboard controls, snap 1080p
+ * PNG thumbnails, tag highlight moments, and record MP4 clips with game+mic audio straight into
+ * Video Editor (including automatic 9:16 blurred Shorts framing).
  */
 @Composable
 fun GameplayScreen(
+    initialGameId: String? = null,
     onBack: () -> Unit,
-    onOpenInVideoEditor: (mp4File: File, title: String, ratio: AnimCanvasRatio) -> Unit,
+    onOpenInVideoEditor: (
+        mp4File: File,
+        title: String,
+        ratio: AnimCanvasRatio,
+        editorMode: GameplayEditorMode,
+        highlightMomentsMs: List<Long>,
+    ) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val games = remember(GameplayStore.version.intValue) { GameplayStore.loadAll(context) }
-    var activeGame by remember { mutableStateOf(games.firstOrNull()) }
+    var activeGame by remember(initialGameId) {
+        mutableStateOf(
+            initialGameId?.let { id -> games.firstOrNull { it.id == id } } ?: games.firstOrNull(),
+        )
+    }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var jsError by remember { mutableStateOf<String?>(null) }
+    var detectedControls by remember(activeGame?.id) { mutableStateOf(GameplayDetectedControls()) }
 
-    // Recording state
-    var recorder by remember { mutableStateOf<GameplayRecorder?>(null) }
+    // Recording & Highlight Markers
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
+    val highlightMomentsMs = remember { mutableStateListOf<Long>() }
     var finalizingRecording by remember { mutableStateOf(false) }
     var recordedClipFile by remember { mutableStateOf<File?>(null) }
+    var snapshotFile by remember { mutableStateOf<File?>(null) }
 
     // Modals & sheets
     var showLibrarySheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showCustomKeySheet by remember { mutableStateOf(false) }
     var renamingGame by remember { mutableStateOf<GameplayProjectSpec?>(null) }
     var importingBusy by remember { mutableStateOf(false) }
+    var importProgressText by remember { mutableStateOf("Menyiapkan game...") }
     var message by remember { mutableStateOf<String?>(null) }
 
-    val webViewRef = remember { arrayOfNulls<WebView>(1) }
+    val controllerRef = remember { arrayOfNulls<GameplaySessionController>(1) }
 
     DisposableEffect(Unit) {
         onDispose {
-            recorder?.discard()
-            recorder = null
+            controllerRef[0]?.discardRecording()
         }
     }
 
@@ -133,45 +143,87 @@ fun GameplayScreen(
             return
         }
         jsError = null
+        detectedControls = GameplayDetectedControls()
         activeGame = spec
         reloadNonce++
     }
 
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val g = activeGame ?: return@rememberLauncherForActivityResult
+        if (granted) {
+            persistGame(g.copy(recordMicAudio = true))
+            message = "Rekam Mic Komentar aktif"
+        } else {
+            persistGame(g.copy(recordMicAudio = false))
+            message = "Izin mikrofon ditolak; hanya audio game yang direkam."
+        }
+    }
+
+    fun handleSelectAudioMode(wantGameAudio: Boolean, wantMicAudio: Boolean) {
+        val g = activeGame ?: return
+        if (!wantMicAudio) {
+            persistGame(g.copy(recordGameAudio = wantGameAudio, recordMicAudio = false))
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            persistGame(g.copy(recordGameAudio = wantGameAudio, recordMicAudio = true))
+        } else {
+            persistGame(g.copy(recordGameAudio = wantGameAudio, recordMicAudio = false))
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     fun startRecording() {
         val game = activeGame ?: return
-        val wv = webViewRef[0] ?: return
+        val ctrl = controllerRef[0] ?: return
         if (isRecording || finalizingRecording) return
-        val rec = GameplayRecorder(
-            context = context,
-            webView = wv,
-            ratio = game.canvasRatio,
+        elapsedMs = 0L
+        highlightMomentsMs.clear()
+        isPaused = false
+        val started = ctrl.startRecording(
+            scope = scope,
             fps = game.fps,
             gameName = game.name,
+            captureGameAudio = game.recordGameAudio,
+            captureMicAudio = game.recordMicAudio,
             onElapsedMs = { elapsedMs = it },
         )
-        recorder = rec
-        elapsedMs = 0L
-        isPaused = false
-        isRecording = true
-        rec.start(scope)
+        if (started) {
+            isRecording = true
+        } else {
+            message = "Gagal memulai perekam layar game."
+        }
     }
 
     fun togglePauseRecording() {
-        val rec = recorder ?: return
+        val ctrl = controllerRef[0] ?: return
         val next = !isPaused
         isPaused = next
-        rec.setPaused(next)
+        ctrl.setPaused(next)
+    }
+
+    fun markHighlightMoment() {
+        if (!isRecording || isPaused) return
+        val t = elapsedMs.coerceAtLeast(300L)
+        val last = highlightMomentsMs.lastOrNull() ?: -1000L
+        if (t - last >= 500L) {
+            highlightMomentsMs.add(t)
+            message = "Momen #${highlightMomentsMs.size} ditandai (${formatElapsedMs(t)})"
+        }
     }
 
     fun stopRecording() {
-        val rec = recorder ?: return
+        val ctrl = controllerRef[0] ?: return
         if (!isRecording || finalizingRecording) return
         finalizingRecording = true
         isRecording = false
         isPaused = false
         scope.launch {
-            val file = runCatching { rec.stopAndFinish() }.getOrNull()
-            recorder = null
+            val file = runCatching { ctrl.stopRecording() }.getOrNull()
             finalizingRecording = false
             if (file != null) {
                 recordedClipFile = file
@@ -181,19 +233,44 @@ fun GameplayScreen(
         }
     }
 
+    fun captureSnapshot() {
+        val game = activeGame ?: return
+        val ctrl = controllerRef[0] ?: return
+        scope.launch {
+            val file = runCatching { ctrl.captureSnapshotPng(game.name) }.getOrNull()
+            if (file != null) {
+                snapshotFile = file
+            } else {
+                message = "Gagal mengambil snapshot layar game."
+            }
+        }
+    }
+
     val importGameLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             importingBusy = true
+            importProgressText = "Membuka arsip game..."
             scope.launch {
                 runCatching {
-                    withContext(Threads.commands) { GameplayStore.importGameFromUri(context, uri) }
+                    withContext(Threads.commands) {
+                        GameplayStore.importGameFromUri(context, uri) { files, bytes, entryName ->
+                            val sizeTxt = GameplayStore.formatBytes(bytes)
+                            val label = if (files > 0) {
+                                "Mengekstrak $files file ($sizeTxt)${if (entryName.isNotBlank()) "\n$entryName" else ""}"
+                            } else {
+                                "Menyiapkan ${entryName.ifBlank { "game" }}..."
+                            }
+                            mainHandler.post { importProgressText = label }
+                        }
+                    }
                 }.onSuccess { imported ->
                     importingBusy = false
                     selectGame(imported)
+                    val sizeTxt = GameplayStore.formatBytes(imported.totalBytes)
                     message = if (imported.sourceKind == GameplaySourceKind.ZIP) {
-                        "Bundle ZIP \"${imported.name}\" (${imported.fileCount} file) siap dimainkan"
+                        "Bundle ZIP \"${imported.name}\" (${imported.fileCount} file • $sizeTxt) siap"
                     } else {
-                        "Game HTML \"${imported.name}\" siap dimainkan"
+                        "Game HTML \"${imported.name}\" ($sizeTxt) siap"
                     }
                 }.onFailure { err ->
                     importingBusy = false
@@ -217,16 +294,20 @@ fun GameplayScreen(
 
     BackHandler {
         when {
+            snapshotFile != null -> {
+                runCatching { snapshotFile?.delete() }
+                snapshotFile = null
+            }
             recordedClipFile != null -> {
                 runCatching { recordedClipFile?.delete() }
                 recordedClipFile = null
             }
+            showCustomKeySheet -> showCustomKeySheet = false
             renamingGame != null -> renamingGame = null
             showSettingsSheet -> showSettingsSheet = false
             showLibrarySheet -> showLibrarySheet = false
             else -> {
-                recorder?.discard()
-                recorder = null
+                controllerRef[0]?.discardRecording()
                 onBack()
             }
         }
@@ -248,8 +329,7 @@ fun GameplayScreen(
                         .size(40.dp, 48.dp)
                         .clip(CircleShape)
                         .clickable {
-                            recorder?.discard()
-                            recorder = null
+                            controllerRef[0]?.discardRecording()
                             onBack()
                         }
                         .testTag("gameplay_back_btn"),
@@ -313,9 +393,8 @@ fun GameplayScreen(
                             game?.let { g ->
                                 val nextMuted = !g.muted
                                 persistGame(g.copy(muted = nextMuted))
-                                webViewRef[0]?.evaluateJavascript(
+                                controllerRef[0]?.evalJs(
                                     "window.__VIDPRO_SET_MUTED && window.__VIDPRO_SET_MUTED($nextMuted);",
-                                    null,
                                 )
                             }
                         }
@@ -355,40 +434,71 @@ fun GameplayScreen(
                 }
             }
 
-            // 2. Centered Interactive Game Stage (Isolated from HUD overlays for pure PixelCopy capture)
-            Box(
+            // 2. Portrait-Safe Interactive Stage
+            BoxWithConstraints(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .background(Palette.Black)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 val game = activeGame
                 if (game == null) {
-                    GameplayEmptyState(
-                        onImport = ::launchImportPicker,
-                    )
+                    GameplayEmptyState(onImport = ::launchImportPicker)
                 } else {
                     val ratio = game.canvasRatio
                     val aspect = (ratio.widthPx.toFloat() / ratio.heightPx.toFloat()).coerceIn(0.45f, 1.9f)
-                    Box(
-                        Modifier
-                            .fillMaxHeight()
-                            .aspectRatio(aspect, matchHeightConstraintsFirst = true)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(
-                                width = if (isRecording) 2.dp else 1.dp,
-                                color = if (isRecording) Color(0xFFFF4D4F) else Palette.Divider,
-                                shape = RoundedCornerShape(12.dp),
-                            ),
+                    val (outW, outH) = game.exportDimensions()
+                    val availW = maxWidth
+                    val safeH = (maxHeight - 24.dp).coerceAtLeast(80.dp)
+                    val availRatio = availW / safeH
+                    val fitW = if (availRatio > aspect) safeH * aspect else availW
+                    val fitH = if (availRatio > aspect) safeH else availW / aspect
+                    val pScale = game.previewScale.coerceIn(0.45f, 1.0f)
+                    val stageW = fitW * pScale
+                    val stageH = fitH * pScale
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        GameplayWebView(
-                            spec = game,
-                            reloadNonce = reloadNonce,
-                            onWebViewReady = { webViewRef[0] = it },
-                            onJsError = { jsError = it },
+                        val previewPct = (pScale * 100f).roundToInt()
+                        val previewSuffix = if (previewPct < 99) " • Preview $previewPct%" else ""
+                        val audioTag = when {
+                            game.recordGameAudio && game.recordMicAudio -> " • Audio+Mic"
+                            game.recordGameAudio -> " • Audio"
+                            game.recordMicAudio -> " • Mic"
+                            else -> ""
+                        }
+                        Text(
+                            "${ratio.id} • ${outW}×${outH} • ${game.fps}fps$audioTag$previewSuffix",
+                            style = Type.Tiny.copy(
+                                color = if (isRecording) Color(0xFFFF8894) else Palette.TextSecondary,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            modifier = Modifier.padding(bottom = 5.dp),
                         )
+                        Box(
+                            Modifier
+                                .width(stageW)
+                                .height(stageH)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isRecording) 2.dp else 1.dp,
+                                    color = if (isRecording) Color(0xFFFF4D4F) else Palette.Divider,
+                                    shape = RoundedCornerShape(12.dp),
+                                ),
+                        ) {
+                            GameplayStageHost(
+                                spec = game,
+                                reloadNonce = reloadNonce,
+                                onControllerReady = { controllerRef[0] = it },
+                                onDetectedControls = { detectedControls = it },
+                                onJsError = { jsError = it },
+                            )
+                        }
                     }
                 }
             }
@@ -413,22 +523,46 @@ fun GameplayScreen(
                 }
             }
 
-            // 3. Optional On-Screen Virtual Gamepad (sits below game stage so it never enters recorded video)
+            // 3. Hybrid Auto-Sync Virtual Gamepad (Below Game Stage -> Pure Video Capture)
             AnimatedVisibility(visible = activeGame?.gamepadEnabled == true && activeGame != null) {
-                Column {
-                    HorizontalDivider(color = Palette.Divider, thickness = 1.dp)
-                    VirtualGamepadBar { key, code, keyCode, down ->
-                        val jsKey = key.replace("'", "\\'")
-                        val jsCode = code.replace("'", "\\'")
-                        webViewRef[0]?.evaluateJavascript(
-                            "window.__VIDPRO_KEY && window.__VIDPRO_KEY('$jsKey', '$jsCode', $keyCode, $down);",
-                            null,
+                val g = activeGame
+                if (g != null) {
+                    Column {
+                        HorizontalDivider(color = Palette.Divider, thickness = 1.dp)
+                        VirtualGamepadBar(
+                            profile = g.controller,
+                            detected = detectedControls,
+                            onProfileChange = { nextProfile ->
+                                persistGame(g.copy(controller = nextProfile))
+                            },
+                            onKeyEvent = { binding, down, gpIdx ->
+                                val jsKey = binding.key.replace("'", "\\'")
+                                val jsCode = binding.code.replace("'", "\\'")
+                                controllerRef[0]?.evalJs(
+                                    "window.__VIDPRO_KEY && window.__VIDPRO_KEY('$jsKey', '$jsCode', ${binding.keyCode}, $down, $gpIdx);",
+                                )
+                            },
+                            onAnalogMove = { lx, ly ->
+                                val prof = g.controller
+                                val up = prof.bindingFor(GameplayControlSlot.UP)
+                                val down = prof.bindingFor(GameplayControlSlot.DOWN)
+                                val left = prof.bindingFor(GameplayControlSlot.LEFT)
+                                val right = prof.bindingFor(GameplayControlSlot.RIGHT)
+                                controllerRef[0]?.evalJs(
+                                    "window.__VIDPRO_ANALOG && window.__VIDPRO_ANALOG($lx, $ly, " +
+                                        "'${up.key.replace("'", "\\'")}', '${up.code}', ${up.keyCode}, " +
+                                        "'${down.key.replace("'", "\\'")}', '${down.code}', ${down.keyCode}, " +
+                                        "'${left.key.replace("'", "\\'")}', '${left.code}', ${left.keyCode}, " +
+                                        "'${right.key.replace("'", "\\'")}', '${right.code}', ${right.keyCode});",
+                                )
+                            },
+                            onOpenCustomKeys = { showCustomKeySheet = true },
                         )
                     }
                 }
             }
 
-            // 4. CapCut-style Capture & Tool Dock
+            // 4. CapCut-Style Capture & Tool Dock
             HorizontalDivider(color = Palette.Divider, thickness = 1.dp)
             Row(
                 Modifier
@@ -436,39 +570,28 @@ fun GameplayScreen(
                     .background(Palette.Timeline)
                     .navigationBarsPadding()
                     .height(68.dp)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Left: Import Game (.html / .zip)
-                Column(
-                    Modifier
-                        .width(74.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = !isRecording && !finalizingRecording) { launchImportPicker() }
-                        .testTag("gameplay_import_btn"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Glyph(
-                        LucideIcons.Download,
-                        if (isRecording) Palette.Disabled else Palette.DockText,
-                        size = 20.dp,
-                        description = "Impor Game",
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        "Impor",
-                        style = Type.DockLabel.copy(
-                            color = if (isRecording) Palette.Disabled else Palette.TextSecondary,
-                            fontSize = 10.5f.sp,
-                        ),
-                    )
-                }
-
-                // Center: REC / Timer + Pause + Stop Capture Controls
                 if (!isRecording) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        DockIconAction(
+                            icon = LucideIcons.Download,
+                            label = "Impor",
+                            enabled = !finalizingRecording,
+                            tag = "gameplay_import_btn",
+                            onClick = ::launchImportPicker,
+                        )
+                        DockIconAction(
+                            icon = LucideIcons.Camera,
+                            label = "Foto",
+                            enabled = activeGame != null && !finalizingRecording,
+                            tag = "gameplay_snapshot_btn",
+                            onClick = ::captureSnapshot,
+                        )
+                    }
+
                     val canRecord = activeGame != null && !finalizingRecording
                     Row(
                         Modifier
@@ -476,10 +599,10 @@ fun GameplayScreen(
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (canRecord) Color(0xFFE53935) else Palette.Card)
                             .clickable(enabled = canRecord) { startRecording() }
-                            .padding(horizontal = 20.dp)
+                            .padding(horizontal = 18.dp)
                             .testTag("gameplay_record_btn"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Box(
                             Modifier
@@ -498,8 +621,9 @@ fun GameplayScreen(
                     }
                 } else {
                     Row(
+                        Modifier.weight(1f).padding(end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(
                             Modifier
@@ -507,9 +631,9 @@ fun GameplayScreen(
                                 .clip(RoundedCornerShape(19.dp))
                                 .background(Color(0xFF2B161A))
                                 .border(1.dp, Color(0xFFFF4D4F), RoundedCornerShape(19.dp))
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Box(
                                 Modifier
@@ -523,13 +647,32 @@ fun GameplayScreen(
                                     color = Color.White,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.5f.sp,
                                 ),
                             )
                         }
                         Box(
                             Modifier
-                                .size(42.dp)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(19.dp))
+                                .background(Color(0xFF1A2A33))
+                                .border(1.dp, Palette.Accent.copy(alpha = 0.55f), RoundedCornerShape(19.dp))
+                                .clickable(enabled = !isPaused) { markHighlightMoment() }
+                                .padding(horizontal = 10.dp)
+                                .testTag("gameplay_mark_moment_btn"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Glyph(LucideIcons.Flag, Palette.Accent, size = 14.dp, description = "Tandai Momen")
+                                Text(
+                                    if (highlightMomentsMs.isNotEmpty()) "${highlightMomentsMs.size}" else "Tandai",
+                                    style = Type.Tiny.copy(color = Palette.Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                                )
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Palette.Card)
                                 .clickable { togglePauseRecording() }
@@ -539,33 +682,32 @@ fun GameplayScreen(
                             Glyph(
                                 if (isPaused) LucideIcons.Play else LucideIcons.Pause,
                                 Palette.Text,
-                                size = 18.dp,
+                                size = 17.dp,
                                 description = if (isPaused) "Lanjut" else "Jeda",
                             )
                         }
                         Box(
                             Modifier
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(21.dp))
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(19.dp))
                                 .background(Color(0xFFE53935))
                                 .clickable { stopRecording() }
-                                .padding(horizontal = 14.dp)
+                                .padding(horizontal = 12.dp)
                                 .testTag("gameplay_stop_rec_btn"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 "Selesai",
-                                style = Type.Small.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp),
+                                style = Type.Small.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5f.sp),
                             )
                         }
                     }
                 }
 
-                // Right: Virtual Gamepad Toggle
                 val padOn = activeGame?.gamepadEnabled == true
                 Column(
                     Modifier
-                        .width(74.dp)
+                        .width(64.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = activeGame != null) {
@@ -581,7 +723,7 @@ fun GameplayScreen(
                         Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (padOn) Palette.DockSelected else Color.Transparent)
-                            .padding(horizontal = 12.dp, vertical = 3.dp),
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
                     ) {
                         Glyph(
                             Gamepad2Icon,
@@ -604,252 +746,114 @@ fun GameplayScreen(
                                 else -> Palette.TextSecondary
                             },
                             fontWeight = if (padOn) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 10.5f.sp,
+                            fontSize = 10.sp,
                         ),
                     )
                 }
             }
         }
 
-        // Game Library Sheet
         if (showLibrarySheet) {
-            GameplayModalSheet(title = "Pustaka Game HTML & ZIP", onDismiss = { showLibrarySheet = false }) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Palette.Accent)
-                        .clickable {
-                            showLibrarySheet = false
-                            launchImportPicker()
-                        }
-                        .padding(horizontal = 14.dp)
-                        .testTag("gameplay_sheet_import_btn"),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(LucideIcons.Download, Palette.OnAccent, size = 16.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "Impor File .HTML atau Bundle .ZIP",
-                        style = Type.Small.copy(color = Palette.OnAccent, fontWeight = FontWeight.Bold),
-                    )
-                }
-
-                if (games.isEmpty()) {
-                    Text(
-                        "Belum ada game tersimpan. Pilih file HTML atau arsip ZIP yang berisi index.html.",
-                        style = Type.Tiny.copy(color = Palette.TextSecondary),
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                } else {
-                    Column(
-                        Modifier.fillMaxWidth().height(250.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        games.forEach { item ->
-                            val selected = item.id == activeGame?.id
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) Color(0xFF17363F) else Palette.Card)
-                                    .border(1.dp, if (selected) Palette.Accent else Palette.Divider, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        showLibrarySheet = false
-                                        selectGame(item)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (item.sourceKind == GameplaySourceKind.ZIP) Color(0xFF231D3B) else Color(0xFF17363F))
-                                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                                ) {
-                                    Text(
-                                        item.sourceKind.badge,
-                                        style = Type.Tiny.copy(
-                                            color = if (item.sourceKind == GameplaySourceKind.ZIP) Color(0xFFC4B5FD) else Palette.Accent,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp,
-                                        ),
-                                    )
-                                }
-                                Spacer(Modifier.width(9.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        item.name,
-                                        style = Type.Small.copy(color = Palette.Text, fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        "${item.ratioId} • ${item.fps}fps • ${item.fileCount} file",
-                                        style = Type.Tiny.copy(color = Palette.TextSecondary),
-                                    )
-                                }
-                                Box(
-                                    Modifier.size(40.dp).clip(CircleShape).clickable {
-                                        showLibrarySheet = false
-                                        renamingGame = item
-                                    },
-                                    contentAlignment = Alignment.Center,
-                                ) { Glyph(LucideIcons.Pencil, Palette.TextSecondary, size = 15.dp, description = "Ubah Nama") }
-                                Box(
-                                    Modifier.size(40.dp).clip(CircleShape).clickable {
-                                        val remaining = GameplayStore.delete(context, item.id)
-                                        if (activeGame?.id == item.id) {
-                                            activeGame = remaining.firstOrNull()
-                                            reloadNonce++
-                                        }
-                                        message = "Game dihapus"
-                                    },
-                                    contentAlignment = Alignment.Center,
-                                ) { Glyph(LucideIcons.Trash2, Color(0xFFFF7A88), size = 15.dp, description = "Hapus") }
-                            }
-                        }
+            GameplayLibrarySheet(
+                games = games,
+                activeGameId = activeGame?.id,
+                onDismiss = { showLibrarySheet = false },
+                onImportNew = {
+                    showLibrarySheet = false
+                    launchImportPicker()
+                },
+                onSelectGame = {
+                    showLibrarySheet = false
+                    selectGame(it)
+                },
+                onChangeEntryHtml = { target, entry ->
+                    val saved = GameplayStore.save(context, target.copy(entryPath = entry))
+                    if (activeGame?.id == saved.id) {
+                        activeGame = saved
+                        reloadNonce++
                     }
-                }
-            }
+                    message = "Entry diubah ke $entry"
+                },
+                onResetSaveData = { target ->
+                    val nextVer = target.saveVersion + 1
+                    val saved = GameplayStore.save(context, target.copy(saveVersion = nextVer))
+                    if (activeGame?.id == saved.id) {
+                        activeGame = saved
+                        controllerRef[0]?.evalJs("window.__VIDPRO_CLEAR_SAVE && window.__VIDPRO_CLEAR_SAVE();")
+                        reloadNonce++
+                    }
+                    message = "Save data \"${target.name}\" direset"
+                },
+                onRequestRename = {
+                    showLibrarySheet = false
+                    renamingGame = it
+                },
+                onDeleteGame = { target ->
+                    val remaining = GameplayStore.delete(context, target.id)
+                    if (activeGame?.id == target.id) {
+                        activeGame = remaining.firstOrNull()
+                        reloadNonce++
+                    }
+                    message = "Game dihapus"
+                },
+            )
         }
 
-        // Rename Game Modal
         renamingGame?.let { target ->
-            var draftName by remember(target.id) { mutableStateOf(target.name) }
-            GameplayModalSheet(title = "Ubah Nama Game", onDismiss = { renamingGame = null }) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Palette.Card)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    BasicTextField(
-                        value = draftName,
-                        onValueChange = { draftName = it.take(40) },
-                        singleLine = true,
-                        textStyle = Type.Body.copy(color = Palette.Text),
-                        cursorBrush = SolidColor(Palette.Accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Palette.Accent)
-                        .clickable {
-                            val saved = GameplayStore.save(context, target.copy(name = draftName))
-                            if (activeGame?.id == saved.id) activeGame = saved
-                            renamingGame = null
-                        },
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(LucideIcons.Check, Palette.OnAccent, size = 16.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Simpan Nama", style = Type.Small.copy(color = Palette.OnAccent, fontWeight = FontWeight.Bold))
-                }
-            }
+            GameplayRenameSheet(
+                target = target,
+                onDismiss = { renamingGame = null },
+                onConfirm = { newName ->
+                    val saved = GameplayStore.save(context, target.copy(name = newName))
+                    if (activeGame?.id == saved.id) activeGame = saved
+                    renamingGame = null
+                },
+            )
         }
 
-        // Canvas Ratio & FPS Settings Sheet
         if (showSettingsSheet) {
-            val game = activeGame
-            if (game != null) {
-                GameplayModalSheet(title = "Setelan Layar & Rekam", onDismiss = { showSettingsSheet = false }) {
-                    Text("Rasio Layar Game", style = Type.Tiny.copy(color = Palette.TextSecondary, fontWeight = FontWeight.SemiBold))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AnimCanvasRatio.entries.forEach { ratio ->
-                            val on = game.ratioId == ratio.id
-                            val ratioIcon = when (ratio) {
-                                AnimCanvasRatio.SQUARE -> LucideIcons.Square
-                                AnimCanvasRatio.PORTRAIT -> LucideIcons.RectangleVertical
-                                AnimCanvasRatio.LANDSCAPE -> LucideIcons.RectangleHorizontal
-                            }
-                            Row(
-                                Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (on) Palette.Accent else Palette.Card)
-                                    .border(1.dp, if (on) Palette.Accent else Palette.Divider, RoundedCornerShape(10.dp))
-                                    .clickable { persistGame(game.copy(ratioId = ratio.id)) }
-                                    .padding(horizontal = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Glyph(ratioIcon, if (on) Palette.OnAccent else Palette.Accent, size = 14.dp)
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    ratio.id,
-                                    style = Type.Tiny.copy(
-                                        color = if (on) Palette.OnAccent else Palette.Text,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
-                    Text("Frame Rate Rekam", style = Type.Tiny.copy(color = Palette.TextSecondary, fontWeight = FontWeight.SemiBold))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(18, 24, 30).forEach { fps ->
-                            val on = game.fps == fps
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (on) Palette.Accent else Palette.Card)
-                                    .border(1.dp, if (on) Palette.Accent else Palette.Divider, RoundedCornerShape(10.dp))
-                                    .clickable { persistGame(game.copy(fps = fps)) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    "$fps FPS",
-                                    style = Type.Tiny.copy(
-                                        color = if (on) Palette.OnAccent else Palette.Text,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
+            activeGame?.let { game ->
+                GameplaySettingsSheet(
+                    game = game,
+                    onDismiss = { showSettingsSheet = false },
+                    onUpdate = ::persistGame,
+                    onSelectAudioMode = ::handleSelectAudioMode,
+                    onOpenCustomKeys = {
+                        showSettingsSheet = false
+                        showCustomKeySheet = true
+                    },
+                )
             }
         }
 
-        // Post-Recording Action Sheet
+        if (showCustomKeySheet) {
+            activeGame?.let { game ->
+                GameplayCustomKeySheet(
+                    profile = game.controller,
+                    onDismiss = { showCustomKeySheet = false },
+                    onSave = { nextProfile -> persistGame(game.copy(controller = nextProfile)) },
+                )
+            }
+        }
+
         recordedClipFile?.let { clipFile ->
             val gameTitle = activeGame?.name ?: "Gameplay"
             val ratio = activeGame?.canvasRatio ?: AnimCanvasRatio.PORTRAIT
-            GameplayModalSheet(
-                title = "Rekaman Selesai (${formatElapsedMs(elapsedMs)})",
-                onDismiss = {
+            val moments = highlightMomentsMs.toList()
+            GameplayPostRecordSheet(
+                clipFile = clipFile,
+                elapsedText = formatElapsedMs(elapsedMs),
+                ratio = ratio,
+                highlightCount = moments.size,
+                onDismissDiscard = {
                     runCatching { clipFile.delete() }
                     recordedClipFile = null
                 },
-            ) {
-                GameplayActionRow(
-                    icon = LucideIcons.Film,
-                    title = "Masukkan ke Video Editor",
-                    subtitle = "Buka klip gameplay langsung di timeline untuk diedit, potong, atau tambah efek",
-                ) {
+                onOpenInEditor = { editorMode ->
                     recordedClipFile = null
-                    onOpenInVideoEditor(clipFile, gameTitle, ratio)
-                }
-                GameplayActionRow(
-                    icon = LucideIcons.Shapes,
-                    title = "Simpan ke My Assets",
-                    subtitle = "Simpan klip video ke folder Gameplay di My Assets",
-                ) {
+                    onOpenInVideoEditor(clipFile, gameTitle, ratio, editorMode, moments)
+                },
+                onSaveToAssets = {
                     scope.launch {
                         val saved = withContext(Threads.commands) {
                             GameplayRecorder.saveClipToAssets(context, clipFile, gameTitle)
@@ -858,12 +862,8 @@ fun GameplayScreen(
                         recordedClipFile = null
                         message = if (saved != null) "Tersimpan di My Assets -> Gameplay" else "Gagal menyimpan ke My Assets."
                     }
-                }
-                GameplayActionRow(
-                    icon = LucideIcons.Download,
-                    title = "Ekspor MP4 ke Galeri",
-                    subtitle = "Simpan ke Movies/Vidpro studio dan juga My Assets",
-                ) {
+                },
+                onExportToGallery = {
                     scope.launch {
                         val ok = withContext(Threads.commands) {
                             GameplayRecorder.saveClipToAssets(context, clipFile, gameTitle)
@@ -873,20 +873,43 @@ fun GameplayScreen(
                         recordedClipFile = null
                         message = if (ok) "Video MP4 gameplay tersimpan ke Galeri!" else "Gagal mengekspor MP4."
                     }
-                }
-                GameplayActionRow(
-                    icon = LucideIcons.Trash2,
-                    title = "Buang Rekaman",
-                    subtitle = "Hapus rekaman ini dan lanjutkan bermain",
-                    tint = Color(0xFFFF7A88),
-                ) {
-                    runCatching { clipFile.delete() }
-                    recordedClipFile = null
-                }
-            }
+                },
+            )
         }
 
-        // Importing ZIP/HTML Overlay
+        snapshotFile?.let { pngFile ->
+            val gameTitle = activeGame?.name ?: "Snapshot"
+            val resLabel = activeGame?.exportDimensions()?.let { "${it.first}×${it.second}" } ?: "HD"
+            GameplaySnapshotSheet(
+                resolutionLabel = resLabel,
+                onDismissDiscard = {
+                    runCatching { pngFile.delete() }
+                    snapshotFile = null
+                },
+                onSaveAssetsAndGallery = {
+                    scope.launch {
+                        val ok = withContext(Threads.commands) {
+                            GameplayRecorder.saveSnapshotToAssets(context, pngFile, "$gameTitle Snapshot")
+                            GameplayRecorder.publishPngToGallery(context, pngFile) != null
+                        }
+                        runCatching { pngFile.delete() }
+                        snapshotFile = null
+                        message = if (ok) "Snapshot PNG $resLabel tersimpan ke Galeri & My Assets!" else "Gagal menyimpan snapshot."
+                    }
+                },
+                onSaveAssetsOnly = {
+                    scope.launch {
+                        val saved = withContext(Threads.commands) {
+                            GameplayRecorder.saveSnapshotToAssets(context, pngFile, "$gameTitle Snapshot")
+                        }
+                        runCatching { pngFile.delete() }
+                        snapshotFile = null
+                        message = if (saved != null) "Snapshot tersimpan di My Assets -> Gameplay" else "Gagal menyimpan snapshot."
+                    }
+                },
+            )
+        }
+
         if (importingBusy || finalizingRecording) {
             Box(
                 Modifier
@@ -906,14 +929,50 @@ fun GameplayScreen(
                 ) {
                     CircularProgressIndicator(color = Palette.Accent, modifier = Modifier.size(30.dp), strokeWidth = 2.5.dp)
                     Text(
-                        if (importingBusy) "Menyiapkan game..." else "Menyusun video MP4...",
+                        if (importingBusy) importProgressText else "Menyusun video MP4...",
                         style = Type.Small.copy(color = Palette.Text, fontWeight = FontWeight.SemiBold),
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
         }
 
         Toast(message) { message = null }
+    }
+}
+
+@Composable
+private fun DockIconAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .width(58.dp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Glyph(
+            icon,
+            if (enabled) Palette.DockText else Palette.Disabled,
+            size = 19.dp,
+            description = label,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            style = Type.DockLabel.copy(
+                color = if (enabled) Palette.TextSecondary else Palette.Disabled,
+                fontSize = 10.sp,
+            ),
+        )
     }
 }
 
@@ -941,7 +1000,7 @@ private fun GameplayEmptyState(onImport: () -> Unit) {
             textAlign = TextAlign.Center,
         )
         Text(
-            "Impor file .html tunggal atau arsip .zip game (berisi index.html & aset) untuk dimainkan offline, pakai kontrol layar, lalu rekam ke Video Editor.",
+            "Impor file .html tunggal atau arsip .zip game besar (hingga 1 GB aset) untuk dimainkan offline, sinkron otomatis ke gamepad & keyboard, lalu rekam 1080p dengan audio ke Video Editor.",
             style = Type.Small.copy(color = Palette.TextSecondary, lineHeight = 18.sp),
             textAlign = TextAlign.Center,
         )
@@ -962,143 +1021,6 @@ private fun GameplayEmptyState(onImport: () -> Unit) {
                 "Impor Game (.HTML / .ZIP)",
                 style = Type.Small.copy(color = Palette.OnAccent, fontWeight = FontWeight.Bold),
             )
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun GameplayWebView(
-    spec: GameplayProjectSpec,
-    reloadNonce: Int,
-    onWebViewReady: (WebView) -> Unit,
-    onJsError: (String) -> Unit,
-) {
-    val latestSpec by rememberUpdatedState(spec)
-    val latestOnError by rememberUpdatedState(onJsError)
-    val latestOnReady by rememberUpdatedState(onWebViewReady)
-    var lastLoadedKey by remember { mutableStateOf("") }
-
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = android.view.ViewGroup.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                GameplayStore.configureGameplayWebSettings(settings)
-                setBackgroundColor(AndroidColor.parseColor("#0D1018"))
-                isFocusable = true
-                isFocusableInTouchMode = true
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? =
-                        GameplayStore.interceptGameRequest(latestSpec, request)
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        view?.evaluateJavascript(
-                            "window.__VIDPRO_SET_MUTED && window.__VIDPRO_SET_MUTED(${latestSpec.muted});",
-                            null,
-                        )
-                    }
-
-                    override fun onReceivedError(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                        error: android.webkit.WebResourceError?,
-                    ) {
-                        super.onReceivedError(view, request, error)
-                        if (request?.isForMainFrame == true) {
-                            latestOnError("Gagal memuat game: ${error?.description ?: "error"}")
-                        }
-                    }
-                }
-                webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                        if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                            latestOnError("${cm.message()} (L${cm.lineNumber()})")
-                        }
-                        return super.onConsoleMessage(cm)
-                    }
-                }
-                latestOnReady(this)
-            }
-        },
-        update = { wv ->
-            val key = "${spec.id}:${spec.entryPath}:$reloadNonce"
-            if (key != lastLoadedKey) {
-                lastLoadedKey = key
-                wv.loadUrl(GameplayStore.buildGameUrl(spec))
-            }
-            latestOnReady(wv)
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
-}
-
-@Composable
-private fun GameplayActionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    tint: Color = Palette.Accent,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Palette.Card)
-            .border(1.dp, Palette.Divider, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Glyph(icon, tint, size = 18.dp)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(title, style = Type.Small.copy(color = Palette.Text, fontWeight = FontWeight.SemiBold))
-            Text(subtitle, style = Type.Tiny.copy(color = Palette.TextSecondary))
-        }
-    }
-}
-
-@Composable
-private fun GameplayModalSheet(
-    title: String,
-    onDismiss: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0x99000000))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(Palette.Panel)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(title, style = Type.Title.copy(fontSize = 16.sp, color = Palette.Text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
-                    Glyph(LucideIcons.X, Palette.TextSecondary, size = 18.dp, description = "Tutup")
-                }
-            }
-            content()
         }
     }
 }

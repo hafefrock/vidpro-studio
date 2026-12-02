@@ -66,6 +66,7 @@ object GeminiRestClient {
             if (!supportsGenerate) continue
             val id = ApiKeyStore.sanitizeModelId(o.optString("name"))
             if (id.isBlank() || !id.contains("gemini", ignoreCase = true)) continue
+            if (ApiKeyStore.isRemovedModelId(id)) continue
             if (id.contains("embedding", ignoreCase = true) || id.contains("aqa", ignoreCase = true)) continue
             val displayName = o.optString("displayName").trim().ifBlank { id }
             val desc = o.optString("description").trim().take(72).ifBlank { "Model Gemini dari API" }

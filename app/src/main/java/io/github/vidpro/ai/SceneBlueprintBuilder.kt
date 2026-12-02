@@ -64,6 +64,13 @@ data class StoryboardProjectResult(
     val transitionCount: Int = 0,
 )
 
+data class ParsedHtmlDeliverable(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val title: String,
+    val lineCount: Int,
+    val rawHtml: String,
+)
+
 private data class ScenePoseValues(
     val x: Float,
     val y: Float,
@@ -93,12 +100,43 @@ private data class SceneElementTrack(
 )
 
 /**
- * Extracts, validates, revises, and materializes AI Director JSON blueprints
- * (FrameAnimSpec, Procedural Scene tracks, Character Rig 2D, and Multi-Scene Storyboards)
- * into real editable CapCraft drafts and Video Editor projects.
+ * Extracts, validates, revises, and materializes AI Director & Agent Antigravity
+ * blueprints (FrameAnimSpec, Procedural Scene tracks, Character Rig 2D,
+ * Multi-Scene Storyboards, and self-contained HTML5 apps/games).
  */
 object SceneBlueprintBuilder {
     private val jsonFenceRegex = Regex("""```(?:json)?\s*([\s\S]*?)\s*```""", RegexOption.IGNORE_CASE)
+    private val htmlFenceRegex = Regex("""```(?:html)?\s*([\s\S]*?)\s*```""", RegexOption.IGNORE_CASE)
+    private val htmlTitleRegex = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+    fun extractHtmlBlocksFromMessage(messageText: String): List<ParsedHtmlDeliverable> {
+        if (messageText.isBlank()) return emptyList()
+        val results = mutableListOf<ParsedHtmlDeliverable>()
+        htmlFenceRegex.findAll(messageText).forEachIndexed { idx, match ->
+            val fullHeader = match.value.lineSequence().firstOrNull().orEmpty().lowercase()
+            val code = match.groupValues[1].trim()
+            val looksHtml = fullHeader.contains("html") ||
+                code.startsWith("<!doctype", ignoreCase = true) ||
+                code.startsWith("<html", ignoreCase = true) ||
+                (code.contains("<canvas", ignoreCase = true) && code.contains("<script", ignoreCase = true))
+            if (looksHtml && code.isNotEmpty()) {
+                val parsedTitle = htmlTitleRegex.find(code)?.groupValues?.getOrNull(1)
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.trim()
+                    ?.take(36)
+                    .orEmpty()
+                val title = parsedTitle.ifBlank { "HTML5 Antigravity ${idx + 1}" }
+                results.add(
+                    ParsedHtmlDeliverable(
+                        title = title,
+                        lineCount = code.lines().size,
+                        rawHtml = code,
+                    ),
+                )
+            }
+        }
+        return results
+    }
 
     fun parseBlueprintsFromMessage(messageText: String): List<ParsedDirectorBlueprint> {
         if (messageText.isBlank()) return emptyList()

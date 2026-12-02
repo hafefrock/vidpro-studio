@@ -73,7 +73,10 @@ object CodeStudioRenderer {
             return notFoundResponse()
         }
         val mime = guessMime(target.extension)
-        val headers = mapOf("Access-Control-Allow-Origin" to "*")
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cross-Origin-Resource-Policy" to "cross-origin",
+        )
         return runCatching {
             WebResourceResponse(mime, "UTF-8", 200, "OK", headers, FileInputStream(target))
         }.getOrElse { notFoundResponse() }

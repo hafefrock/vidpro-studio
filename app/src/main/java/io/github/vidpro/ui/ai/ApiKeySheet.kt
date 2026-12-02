@@ -49,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.vidpro.ai.AiAgentMode
 import io.github.vidpro.ai.AiModelOption
 import io.github.vidpro.ai.ApiKeyStore
 import io.github.vidpro.ai.GeminiRestClient
@@ -85,6 +86,7 @@ fun ApiKeySettingsSheet(
 
     var models by remember { mutableStateOf(ApiKeyStore.getAllModels(context)) }
     var selectedModelId by remember { mutableStateOf(ApiKeyStore.getSelectedModelId(context)) }
+    var selectedAgentMode by remember { mutableStateOf(ApiKeyStore.getSelectedAgentMode(context)) }
     var customModelInput by remember { mutableStateOf("") }
     var testState by remember { mutableStateOf<ConnectionTestState>(ConnectionTestState.Idle) }
 
@@ -339,6 +341,99 @@ fun ApiKeySettingsSheet(
                                     fontSize = 12.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(dividerColor))
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = "Agent AI",
+                    color = inkColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Pilih mode asisten. Agent Antigravity memakai model Gemini aktif untuk merencanakan & membuat kode multi-studio.",
+                    color = mutedColor,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AiAgentMode.entries.forEach { agent ->
+                        val selected = selectedAgentMode == agent
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) Palette.Accent.copy(alpha = 0.12f) else fieldBg)
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) Palette.Accent else dividerColor,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable {
+                                    selectedAgentMode = agent
+                                    ApiKeyStore.saveSelectedAgentMode(context, agent)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("ai_agent_option_${agent.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) Palette.Accent else Color.Transparent)
+                                    .border(
+                                        1.5.dp,
+                                        if (selected) Palette.Accent else mutedColor.copy(alpha = 0.55f),
+                                        CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Glyph(LucideIcons.Check, Palette.OnAccent, size = 12.dp)
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = agent.label,
+                                        color = inkColor,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Palette.Accent.copy(alpha = 0.16f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = agent.shortBadge,
+                                            color = Palette.Accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = agent.description,
+                                    color = mutedColor,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
                                 )
                             }
                         }
@@ -619,7 +714,8 @@ fun ApiKeySettingsSheet(
                         }
                     }
 
-                    val canAddModel = ApiKeyStore.sanitizeModelId(customModelInput).isNotBlank()
+                    val sanitizedCustom = ApiKeyStore.sanitizeModelId(customModelInput)
+                    val canAddModel = sanitizedCustom.isNotBlank() && !ApiKeyStore.isRemovedModelId(sanitizedCustom)
                     Row(
                         modifier = Modifier
                             .height(44.dp)
@@ -774,6 +870,7 @@ fun ApiKeySettingsSheet(
                             .clickable {
                                 ApiKeyStore.clearApiKey(context)
                                 ApiKeyStore.saveSelectedModelId(context, selectedModelId)
+                                ApiKeyStore.saveSelectedAgentMode(context, selectedAgentMode)
                                 ApiKeyStore.setTokenSaverEnabled(context, tokenSaverEnabled)
                                 ApiKeyStore.saveCustomInstruction(context, customInstruction)
                                 onSaved("Api key dihapus")
@@ -798,13 +895,15 @@ fun ApiKeySettingsSheet(
                         .background(Palette.Accent)
                         .clickable {
                             ApiKeyStore.saveSelectedModelId(context, selectedModelId)
+                            ApiKeyStore.saveSelectedAgentMode(context, selectedAgentMode)
                             ApiKeyStore.setTokenSaverEnabled(context, tokenSaverEnabled)
                             ApiKeyStore.saveCustomInstruction(context, customInstruction)
+                            val agentTag = if (selectedAgentMode == AiAgentMode.ANTIGRAVITY) "Agent Antigravity • " else ""
                             if (keyInput.isNotBlank()) {
                                 ApiKeyStore.saveApiKey(context, keyInput)
-                                onSaved("Api key & Model ($selectedModelId) disimpan")
+                                onSaved("Api key & ${agentTag}Model ($selectedModelId) disimpan")
                             } else {
-                                onSaved("Pengaturan AI disimpan ($selectedModelId)")
+                                onSaved("Pengaturan AI disimpan ($agentTag$selectedModelId)")
                             }
                         }
                         .testTag("api_key_save"),

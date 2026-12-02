@@ -50,6 +50,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -238,6 +239,7 @@ fun HomeScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var licences by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
+    var engines by remember { mutableStateOf(false) }
     /** 0 Edit, 1 Projects, 2 Assets, 3 Me. */
     var tab by remember { mutableIntStateOf(0) }
     var searching by remember { mutableStateOf(false) }
@@ -422,7 +424,12 @@ fun HomeScreen(
                         onOpenCodeStudio = onOpenCodeStudio,
                         onToast = { message = it },
                     )
-                    else -> MeTab(onLicences = { licences = true }, onAbout = { about = true }, onCleared = { message = it })
+                    else -> MeTab(
+                        onEngines = { engines = true },
+                        onLicences = { licences = true },
+                        onAbout = { about = true },
+                        onCleared = { message = it },
+                    )
                 }
             }
             val picked = managing
@@ -548,6 +555,7 @@ fun HomeScreen(
                 }
             }
         }
+        if (engines) EnginesScreen(onBack = { engines = false })
         if (about) AboutScreen(onBack = { about = false })
         if (licences) LicencesScreen(onBack = { licences = false })
         Toast(message) { message = null }
@@ -1055,13 +1063,20 @@ private fun BottomBar(tab: Int, latest: ProjectSummary?, onTab: (Int) -> Unit) {
 
 /** The app's settings: one tall row a setting, its value or a chevron at the right. */
 @Composable
-private fun MeTab(onLicences: () -> Unit, onAbout: () -> Unit, onCleared: (String) -> Unit) {
+private fun MeTab(
+    onEngines: () -> Unit,
+    onLicences: () -> Unit,
+    onAbout: () -> Unit,
+    onCleared: (String) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val version = remember { appVersion(context) }
     var cache by remember { mutableStateOf<Long?>(null) }
     var clearing by remember { mutableStateOf(false) }
     var editingApiKey by remember { mutableStateOf(false) }
+    var editingMcpServer by remember { mutableStateOf(false) }
+    val mcpState by io.github.vidpro.ai.mcp.VidproMcpServerRuntime.state(context).collectAsStateWithLifecycle()
     var apiKeyStatus by remember {
         mutableStateOf(
             io.github.vidpro.ai.ApiKeyStore.maskedPreview(
@@ -1070,8 +1085,9 @@ private fun MeTab(onLicences: () -> Unit, onAbout: () -> Unit, onCleared: (Strin
         )
     }
     var activeModelLabel by remember {
-        mutableStateOf(io.github.vidpro.ai.ApiKeyStore.getSelectedModelLabel(context))
+        mutableStateOf(io.github.vidpro.ai.ApiKeyStore.getSelectedSummaryLabel(context))
     }
+    val mcpStatusLabel = if (mcpState.isRunning) "Aktif • :${mcpState.port}" else "Nonaktif"
     LaunchedEffect(Unit) { cache = withContext(Threads.commands) { cacheSize(context) } }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1081,8 +1097,14 @@ private fun MeTab(onLicences: () -> Unit, onAbout: () -> Unit, onCleared: (Strin
             SettingRowAction("Api key", apiKeyStatus, testTag = "settings_api_key") {
                 editingApiKey = true
             }
-            SettingRowAction("Model AI", activeModelLabel, testTag = "settings_ai_model") {
+            SettingRowAction("Model & Agent AI", activeModelLabel, testTag = "settings_ai_model") {
                 editingApiKey = true
+            }
+            SettingRowAction("MCP Server Lokal", mcpStatusLabel, testTag = "settings_mcp_server") {
+                editingMcpServer = true
+            }
+            SettingRowAction("Engine & Add-on", "Kosong", testTag = "settings_engine_hub") {
+                onEngines()
             }
             SettingRow("Clear cache", cache?.let(::size) ?: "") { clearing = true }
             SettingRow("Licences", null, onLicences)
@@ -1111,16 +1133,27 @@ private fun MeTab(onLicences: () -> Unit, onAbout: () -> Unit, onCleared: (Strin
                 apiKeyStatus = io.github.vidpro.ai.ApiKeyStore.maskedPreview(
                     io.github.vidpro.ai.ApiKeyStore.getApiKey(context),
                 )
-                activeModelLabel = io.github.vidpro.ai.ApiKeyStore.getSelectedModelLabel(context)
+                activeModelLabel = io.github.vidpro.ai.ApiKeyStore.getSelectedSummaryLabel(context)
             },
             onSaved = { msg ->
                 editingApiKey = false
                 apiKeyStatus = io.github.vidpro.ai.ApiKeyStore.maskedPreview(
                     io.github.vidpro.ai.ApiKeyStore.getApiKey(context),
                 )
-                activeModelLabel = io.github.vidpro.ai.ApiKeyStore.getSelectedModelLabel(context)
+                activeModelLabel = io.github.vidpro.ai.ApiKeyStore.getSelectedSummaryLabel(context)
                 onCleared(msg)
             },
+            sheetBg = Home.Sheet,
+            fieldBg = Home.Field,
+            inkColor = Home.Ink,
+            mutedColor = Home.Muted,
+            dividerColor = Home.Hairline,
+        )
+    }
+    if (editingMcpServer) {
+        io.github.vidpro.ui.ai.McpServerSheet(
+            onDismiss = { editingMcpServer = false },
+            onToast = { msg -> onCleared(msg) },
             sheetBg = Home.Sheet,
             fieldBg = Home.Field,
             inkColor = Home.Ink,
@@ -1177,6 +1210,44 @@ private fun Page(title: String, onBack: () -> Unit, content: @Composable () -> U
             }
         }
         content()
+    }
+}
+
+@Composable
+private fun EnginesScreen(onBack: () -> Unit) {
+    Page("Engine & Add-on", onBack) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(60.dp)
+                        .clip(RoundedCornerShape(30.dp))
+                        .background(Home.Field),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(LucideIcons.Layers, Home.Muted, size = 28.dp, description = "Engine & Add-on")
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Belum Ada Engine",
+                    style = ink(17f, FontWeight.SemiBold),
+                )
+                Text(
+                    "Daftar engine dan add-on unduhan opsional belum ditambahkan di sini.",
+                    style = ink(13f, color = Home.Muted).copy(
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    ),
+                )
+            }
+        }
     }
 }
 

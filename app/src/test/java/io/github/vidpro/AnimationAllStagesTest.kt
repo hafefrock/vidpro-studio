@@ -517,8 +517,20 @@ class AnimationAllStagesTest {
             io.github.vidpro.ai.ApiKeyStore.sanitizeModelId("models/gemini-3.5-pro\n "),
         )
 
+        assertTrue(
+            io.github.vidpro.ai.ApiKeyStore.BUILTIN_MODELS.none {
+                it.id.startsWith("gemini-2.5", ignoreCase = true)
+            },
+        )
+        assertTrue(io.github.vidpro.ai.ApiKeyStore.isRemovedModelId("gemini-2.5-flash"))
+        assertTrue(io.github.vidpro.ai.ApiKeyStore.isRemovedModelId("models/gemini-2.5-pro"))
+
         val customModels = io.github.vidpro.ai.ApiKeyStore.parseCustomModelsJson(
-            """[{"id":"models/gemini-4.0-flash","label":"Gemini 4 Flash","description":"Custom"}]""",
+            """[
+                {"id":"models/gemini-2.5-flash","label":"Removed Flash","description":"Old"},
+                {"id":"models/gemini-2.5-pro","label":"Removed Pro","description":"Old"},
+                {"id":"models/gemini-4.0-flash","label":"Gemini 4 Flash","description":"Custom"}
+            ]""",
         )
         assertEquals(1, customModels.size)
         assertEquals("gemini-4.0-flash", customModels[0].id)
@@ -531,8 +543,8 @@ class AnimationAllStagesTest {
         )
         assertTrue(
             io.github.vidpro.ai.GeminiRestClient
-                .generateUrl("gemini-2.5-pro")
-                .endsWith("/gemini-2.5-pro:generateContent"),
+                .generateUrl("gemini-3.8-flash")
+                .endsWith("/gemini-3.8-flash:generateContent"),
         )
 
         val sessions = listOf(
@@ -618,6 +630,18 @@ class AnimationAllStagesTest {
             {
               "models": [
                 {
+                  "name": "models/gemini-2.5-flash",
+                  "displayName": "Gemini 2.5 Flash",
+                  "description": "Removed",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-2.5-pro",
+                  "displayName": "Gemini 2.5 Pro",
+                  "description": "Removed",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
                   "name": "models/gemini-3.5-flash-lite",
                   "displayName": "Gemini 3.5 Flash-Lite",
                   "description": "Fast model",
@@ -639,12 +663,39 @@ class AnimationAllStagesTest {
         val parsedModels = io.github.vidpro.ai.GeminiRestClient.parseModelsListResponse(modelsJson)
         assertEquals(2, parsedModels.size)
         assertTrue(parsedModels.any { it.id == "gemini-4.0-pro" })
+        assertTrue(parsedModels.none { it.id.startsWith("gemini-2.5") })
         assertTrue(parsedModels.none { it.id.contains("embedding") })
 
         val sysCustom = io.github.vidpro.ai.AnimationKnowledgePack
             .buildSystemInstruction("Selalu gunakan gaya cyberpunk 9:16")
         assertTrue(sysCustom.contains("Selalu gunakan gaya cyberpunk 9:16"))
         assertTrue(sysCustom.contains("storyboard"))
+
+        val sysAntigravity = io.github.vidpro.ai.AnimationKnowledgePack
+            .buildSystemInstruction(
+                customInstruction = "",
+                agentMode = io.github.vidpro.ai.AiAgentMode.ANTIGRAVITY,
+            )
+        assertTrue(sysAntigravity.contains("AGENT ANTIGRAVITY"))
+        assertTrue(io.github.vidpro.ai.AnimationKnowledgePack.antigravityQuickPrompts.isNotEmpty())
+        assertEquals(
+            io.github.vidpro.ai.AiAgentMode.ANTIGRAVITY,
+            io.github.vidpro.ai.AiAgentMode.fromId("antigravity"),
+        )
+
+        val htmlSample = """
+            [Rencana Antigravity]
+            1. Buat kanvas neon
+            ```html
+            <!DOCTYPE html>
+            <html><head><title>Neon Dash Game</title></head>
+            <body><canvas id="c"></canvas><script>console.log(1)</script></body></html>
+            ```
+        """.trimIndent()
+        val parsedHtml = io.github.vidpro.ai.SceneBlueprintBuilder.extractHtmlBlocksFromMessage(htmlSample)
+        assertEquals(1, parsedHtml.size)
+        assertEquals("Neon Dash Game", parsedHtml[0].title)
+        assertTrue(parsedHtml[0].rawHtml.contains("<canvas"))
 
         val sampleSpec = CharacterSpec(
             id = "char-rev1",
@@ -1083,6 +1134,9 @@ class AnimationAllStagesTest {
             zos.putNextEntry(java.util.zip.ZipEntry("space-runner/index.html"))
             zos.write("<html><head><title>Space</title></head><body><canvas></canvas></body></html>".toByteArray())
             zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("space-runner/level2.html"))
+            zos.write("<html><head><title>Level 2</title></head><body><canvas></canvas></body></html>".toByteArray())
+            zos.closeEntry()
             zos.putNextEntry(java.util.zip.ZipEntry("space-runner/js/main.js"))
             zos.write("console.log('ok');".toByteArray())
             zos.closeEntry()
@@ -1090,53 +1144,283 @@ class AnimationAllStagesTest {
 
         val tmpDir = java.nio.file.Files.createTempDirectory("vp_game_test").toFile()
         try {
+            var progressHits = 0
             val (count, totalBytes) = io.github.vidpro.core.GameplayStore.extractZipSafely(
                 java.io.ByteArrayInputStream(baos.toByteArray()),
                 tmpDir,
-            )
-            assertEquals(2, count)
+            ) { _, _, _ -> progressHits++ }
+            assertEquals(3, count)
             assertTrue(totalBytes > 10L)
+            assertTrue(progressHits >= 2)
             assertEquals("space-runner/index.html", io.github.vidpro.core.GameplayStore.findEntryHtml(tmpDir))
+            assertEquals(
+                listOf("space-runner/index.html", "space-runner/level2.html"),
+                io.github.vidpro.core.GameplayStore.listHtmlEntries(tmpDir),
+            )
 
-            val spec = io.github.vidpro.core.GameplayProjectSpec(
+            val customProfile = io.github.vidpro.core.GameplayControllerProfile(
+                preset = io.github.vidpro.core.GameplayGamepadPreset.CUSTOM,
+                joystickMode = true,
+                hapticEnabled = false,
+                customOverrides = mapOf(
+                    io.github.vidpro.core.GameplayControlSlot.BTN_A to
+                        io.github.vidpro.core.KeyBinding("e", "KeyE", 69, "E"),
+                ),
+            )
+            assertEquals("KeyE", customProfile.bindingFor(io.github.vidpro.core.GameplayControlSlot.BTN_A).code)
+            assertEquals("KeyW", customProfile.copy(preset = io.github.vidpro.core.GameplayGamepadPreset.WASD).bindingFor(io.github.vidpro.core.GameplayControlSlot.UP).code)
+            assertEquals("KeyZ", customProfile.copy(preset = io.github.vidpro.core.GameplayGamepadPreset.RPG).bindingFor(io.github.vidpro.core.GameplayControlSlot.BTN_A).code)
+
+            val spec16x9 = io.github.vidpro.core.GameplayProjectSpec(
                 id = "game-test-1",
                 name = "Space Runner",
                 sourceKind = io.github.vidpro.core.GameplaySourceKind.ZIP,
                 dirPath = tmpDir.absolutePath,
                 entryPath = "space-runner/index.html",
                 ratioId = "16:9",
+                resolutionId = io.github.vidpro.core.GameplayResolution.P1080.id,
+                scaleModeId = io.github.vidpro.core.GameplayScaleMode.FIT_1080P.id,
+                previewScale = 0.5f,
+                lockTouchScroll = true,
+                crossOriginIsolated = true,
                 fps = 30,
                 muted = true,
                 gamepadEnabled = true,
+                recordGameAudio = true,
+                recordMicAudio = true,
+                saveVersion = 2,
+                controller = customProfile,
                 fileCount = count,
                 totalBytes = totalBytes,
             )
+            assertEquals(1920 to 1080, spec16x9.exportDimensions())
+            assertEquals(
+                1080 to 1920,
+                spec16x9.copy(ratioId = "9:16").exportDimensions(),
+            )
+            assertEquals(
+                1080 to 1080,
+                spec16x9.copy(ratioId = "1:1").exportDimensions(),
+            )
+            assertEquals(
+                1280 to 720,
+                spec16x9.copy(resolutionId = io.github.vidpro.core.GameplayResolution.P720.id).exportDimensions(),
+            )
+
             assertEquals(
                 "https://game.vidpro.local/g/game-test-1/space-runner/index.html",
-                io.github.vidpro.core.GameplayStore.buildGameUrl(spec),
+                io.github.vidpro.core.GameplayStore.buildGameUrl(spec16x9),
             )
+
+            // COOP/COEP WASM multithreading headers + WebView version parser
+            val isolatedHeaders = io.github.vidpro.core.GameplayStore.buildGameResponseHeaders(spec16x9, "br")
+            assertEquals("same-origin", isolatedHeaders["Cross-Origin-Opener-Policy"])
+            assertEquals("require-corp", isolatedHeaders["Cross-Origin-Embedder-Policy"])
+            assertEquals("cross-origin", isolatedHeaders["Cross-Origin-Resource-Policy"])
+            assertEquals("br", isolatedHeaders["Content-Encoding"])
+
+            val standardHeaders = io.github.vidpro.core.GameplayStore.buildGameResponseHeaders(
+                spec16x9.copy(crossOriginIsolated = false),
+            )
+            assertFalse(standardHeaders.containsKey("Cross-Origin-Opener-Policy"))
+            assertFalse(io.github.vidpro.core.GameplayStore.shouldAutoEnableCoopCoep(tmpDir, "<html></html>"))
+            assertTrue(
+                io.github.vidpro.core.GameplayStore.shouldAutoEnableCoopCoep(
+                    tmpDir,
+                    "<script>new SharedArrayBuffer(16)</script>",
+                ),
+            )
+
+            val modernWv = io.github.vidpro.core.GameplayStore.parseWebViewPackageInfo(
+                "com.google.android.webview",
+                "131.0.6778.200",
+            )
+            assertTrue(modernWv.isModern)
+            assertFalse(modernWv.isOutdated)
+            assertEquals(131, modernWv.majorVersion)
+
+            val oldWv = io.github.vidpro.core.GameplayStore.parseWebViewPackageInfo(
+                "com.android.chrome",
+                "98.0.4758.101",
+            )
+            assertTrue(oldWv.isOutdated)
+            assertFalse(oldWv.isModern)
 
             val injected = io.github.vidpro.core.GameplayStore.injectGameplayBridge(
-                "<html><head></head><body></body></html>",
-                spec,
+                "<html><head><meta name=\"viewport\" content=\"width=device-width\"></head><body></body></html>",
+                spec16x9,
             )
-            assertTrue(injected.contains("__vp_game_game-test-1__"))
+            assertTrue(injected.contains("__vp_game_game-test-1_v2__"))
             assertTrue(injected.contains("window.__VIDPRO_KEY"))
+            assertTrue(injected.contains("window.__VIDPRO_ANALOG"))
+            assertTrue(injected.contains("navigator.getGamepads"))
             assertTrue(injected.contains("window.__VIDPRO_SET_MUTED"))
+            assertTrue(injected.contains("window.__VIDPRO_SET_AUDIO_REC"))
+            assertTrue(injected.contains("window.__VIDPRO_CLEAR_SAVE"))
             assertTrue(injected.contains("window.__VIDPRO_MUTED = true"))
+            assertTrue(injected.contains("width=1920"))
+            assertTrue(injected.contains("touch-action: none"))
 
-            val json = io.github.vidpro.core.GameplayStore.serializeJson(listOf(spec))
+            // HTTP 206 Range + pre-compressed .br/.gz serving helpers
+            assertEquals(0L..1023L, io.github.vidpro.core.GameplayStore.parseHttpByteRange("bytes=0-1023", 4096L))
+            assertEquals(2048L..4095L, io.github.vidpro.core.GameplayStore.parseHttpByteRange("bytes=2048-", 4096L))
+            assertEquals(3584L..4095L, io.github.vidpro.core.GameplayStore.parseHttpByteRange("bytes=-512", 4096L))
+            assertEquals(null, io.github.vidpro.core.GameplayStore.parseHttpByteRange("bytes=5000-6000", 4096L))
+
+            val wasmBr = io.github.vidpro.core.GameplayStore.resolveMimeAndEncoding("build.wasm.br")
+            assertEquals("application/wasm", wasmBr.mime)
+            assertEquals("br", wasmBr.contentEncoding)
+
+            val jsGz = io.github.vidpro.core.GameplayStore.resolveMimeAndEncoding("engine.js.gz")
+            assertEquals("application/javascript", jsGz.mime)
+            assertEquals("gzip", jsGz.contentEncoding)
+
+            // Mono 48kHz -> Stereo 44.1kHz PCM resampling
+            val mono48k = ShortArray(480) { 1234 }
+            val stereo44k = io.github.vidpro.core.GameplayAudioPipeline.resampleTo44100Stereo(mono48k, 48_000, 1)
+            assertEquals(441 * 2, stereo44k.size)
+            assertEquals(1234.toShort(), stereo44k[0])
+            assertEquals(1234.toShort(), stereo44k[1])
+
+            val json = io.github.vidpro.core.GameplayStore.serializeJson(listOf(spec16x9))
             val parsed = io.github.vidpro.core.GameplayStore.parseJson(json)
             assertEquals(1, parsed.size)
             assertEquals("game-test-1", parsed[0].id)
             assertEquals("Space Runner", parsed[0].name)
             assertEquals(io.github.vidpro.core.GameplaySourceKind.ZIP, parsed[0].sourceKind)
             assertEquals("16:9", parsed[0].ratioId)
+            assertEquals(io.github.vidpro.core.GameplayResolution.P1080, parsed[0].resolution)
+            assertEquals(io.github.vidpro.core.GameplayScaleMode.FIT_1080P, parsed[0].scaleMode)
+            assertEquals(0.5f, parsed[0].previewScale, 0.01f)
+            assertTrue(parsed[0].lockTouchScroll)
+            assertTrue(parsed[0].crossOriginIsolated)
             assertEquals(30, parsed[0].fps)
             assertTrue(parsed[0].muted)
             assertTrue(parsed[0].gamepadEnabled)
+            assertTrue(parsed[0].recordGameAudio)
+            assertTrue(parsed[0].recordMicAudio)
+            assertEquals(2, parsed[0].saveVersion)
+            assertEquals(io.github.vidpro.core.GameplayGamepadPreset.CUSTOM, parsed[0].controller.preset)
+            assertTrue(parsed[0].controller.joystickMode)
+            assertFalse(parsed[0].controller.hapticEnabled)
+            assertEquals("KeyE", parsed[0].controller.bindingFor(io.github.vidpro.core.GameplayControlSlot.BTN_A).code)
         } finally {
             tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mcpServer_protocolRoutingAndLiveHttpLoopback() {
+        val token = io.github.vidpro.ai.mcp.McpConfigStore.generateRandomToken()
+        assertTrue(token.startsWith("vp_"))
+        assertTrue(io.github.vidpro.ai.mcp.McpConfigStore.maskedToken(token).contains("••••"))
+
+        val directCfg = io.github.vidpro.ai.mcp.McpConfigStore.buildDirectHttpConfigJson(
+            "http://192.168.1.10:8765/mcp",
+            token,
+            requireAuth = true,
+        )
+        assertTrue(directCfg.contains("vidpro-studio"))
+        assertTrue(directCfg.contains("Bearer $token"))
+
+        val claudeCfg = io.github.vidpro.ai.mcp.McpConfigStore.buildClaudeDesktopBridgeConfigJson(
+            "http://192.168.1.10:8765/mcp",
+            token,
+            requireAuth = true,
+        )
+        assertTrue(claudeCfg.contains("mcp-remote"))
+        assertTrue(claudeCfg.contains("npx"))
+
+        val fakeDelegate = object : io.github.vidpro.ai.mcp.McpStudioDelegate {
+            override fun getStudioInfo() = org.json.JSONObject().put("app", "Vidpro studio").put("ok", true)
+            override fun listProjects() = org.json.JSONArray()
+            override fun createVideoProject(name: String, ratioId: String, fps: Int, bgColor: String) =
+                org.json.JSONObject().put("name", name).put("ratioId", ratioId).put("fps", fps)
+            override fun addTextToProject(projectPath: String, text: String, startSec: Double, durationSec: Double) =
+                org.json.JSONObject().put("addedText", text)
+            override fun addCaptionsToProject(projectPath: String, captions: org.json.JSONArray, replaceExisting: Boolean) =
+                org.json.JSONObject().put("captionsAdded", captions.length())
+            override fun createStoryboardVideo(storyboardJson: String) =
+                org.json.JSONObject().put("sceneCount", 2)
+            override fun createAnimationDraft(blueprintJson: String) =
+                org.json.JSONObject().put("characterId", "char-1")
+            override fun listCharacterLocker() = org.json.JSONArray()
+            override fun pushCodeAnimation(name: String, htmlCode: String, ratioId: String, durationSec: Float, fps: Int) =
+                org.json.JSONObject().put("projectId", "code-1").put("name", name)
+            override fun listCodeProjects() = org.json.JSONArray()
+            override fun deployHtmlGame(name: String, htmlCode: String, ratioId: String, fps: Int) =
+                org.json.JSONObject().put("gameId", "game-1").put("name", name)
+            override fun listGames() = org.json.JSONArray()
+            override fun listAssets(limit: Int) = org.json.JSONArray()
+        }
+
+        val router = io.github.vidpro.ai.mcp.VidproMcpToolRouter(fakeDelegate)
+        val initRes = router.handleJsonRpcPayload("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}""")
+        assertFalse(initRes.isError)
+        assertTrue(initRes.responseJson!!.contains("vidpro-studio-mcp"))
+
+        val listRes = router.handleJsonRpcPayload("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
+        assertFalse(listRes.isError)
+        assertTrue(listRes.responseJson!!.contains("vidpro_deploy_html_game"))
+        assertTrue(listRes.responseJson!!.contains("vidpro_push_code_animation"))
+
+        val unknownRes = router.handleJsonRpcPayload("""{"jsonrpc":"2.0","id":3,"method":"does/not/exist"}""")
+        assertTrue(unknownRes.isError)
+        assertTrue(unknownRes.responseJson!!.contains("-32601"))
+
+        val server = io.github.vidpro.ai.mcp.VidproMcpHttpServer(router)
+        val port = server.start(port = 0, bearerToken = token, requireAuth = true).getOrThrow()
+        try {
+            assertTrue(server.state.value.isRunning)
+            assertTrue(port > 0)
+
+            // 1. /health without auth -> 200
+            val healthConn = (java.net.URL("http://127.0.0.1:$port/health").openConnection() as java.net.HttpURLConnection)
+            assertEquals(200, healthConn.responseCode)
+            val healthBody = healthConn.inputStream.bufferedReader().readText()
+            assertTrue(healthBody.contains("vidpro-studio-mcp"))
+            healthConn.disconnect()
+
+            // 2. /mcp without token -> 401
+            val unauthConn = (java.net.URL("http://127.0.0.1:$port/mcp").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            unauthConn.outputStream.use { it.write("""{"jsonrpc":"2.0","id":1,"method":"ping"}""".toByteArray()) }
+            assertEquals(401, unauthConn.responseCode)
+            unauthConn.disconnect()
+
+            // 3. /mcp with valid Bearer token -> 200 & deploys game
+            val callConn = (java.net.URL("http://127.0.0.1:$port/mcp").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            val callPayload = """
+                {
+                  "jsonrpc":"2.0",
+                  "id":99,
+                  "method":"tools/call",
+                  "params":{
+                    "name":"vidpro_deploy_html_game",
+                    "arguments":{"name":"MCP Neon Pong","htmlCode":"<html></html>"}
+                  }
+                }
+            """.trimIndent()
+            callConn.outputStream.use { it.write(callPayload.toByteArray()) }
+            assertEquals(200, callConn.responseCode)
+            assertTrue(!callConn.getHeaderField("Mcp-Session-Id").isNullOrBlank())
+            val callResp = callConn.inputStream.bufferedReader().readText()
+            assertTrue(callResp.contains("game-1"))
+            assertTrue(callResp.contains("MCP Neon Pong"))
+            callConn.disconnect()
+
+            assertTrue(server.state.value.logs.any { it.method == "tool:vidpro_deploy_html_game" && it.ok })
+        } finally {
+            server.stop()
+            assertFalse(server.state.value.isRunning)
         }
     }
 }

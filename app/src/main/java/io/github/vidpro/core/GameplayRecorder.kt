@@ -47,6 +47,7 @@ class GameplayRecorder(
     private val context: Context,
     private val webView: WebView,
     private val ratio: AnimCanvasRatio,
+    private val resolution: GameplayResolution = GameplayResolution.P1080,
     private val fps: Int,
     private val gameName: String,
     private val onElapsedMs: (Long) -> Unit,
@@ -63,7 +64,7 @@ class GameplayRecorder(
     private var lastResumedMs = 0L
 
     private fun resolveDims(): Pair<Int, Int> {
-        val dims = exportSize(ratio.widthPx.toUInt(), ratio.heightPx.toUInt(), 540u)
+        val dims = exportSize(ratio.widthPx.toUInt(), ratio.heightPx.toUInt(), resolution.shortSidePx.toUInt())
         val w = (dims[0].toInt() / 2 * 2).coerceAtLeast(16)
         val h = (dims[1].toInt() / 2 * 2).coerceAtLeast(16)
         return w to h
@@ -233,7 +234,7 @@ class GameplayRecorder(
 
         try {
             val bitrateBps = suggestedBitrateKbps(outW.toUInt(), outH.toUInt(), fps.toUInt())
-                .toInt().coerceIn(2_000, 12_000) * 1000
+                .toInt().coerceIn(2_000, 18_000) * 1000
             val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
@@ -380,6 +381,33 @@ class GameplayRecorder(
                 folder = UserAssetStore.FOLDER_GAMEPLAY,
                 sourceLabel = "Gameplay",
             )
+
+        fun saveSnapshotToAssets(context: Context, pngFile: File, title: String): UserAssetItem? =
+            UserAssetStore.saveGeneratedFile(
+                context = context,
+                srcFile = pngFile,
+                kind = AssetKind.IMAGE_STICKER,
+                title = title.ifBlank { "Snapshot Gameplay" },
+                folder = UserAssetStore.FOLDER_GAMEPLAY,
+                sourceLabel = "Gameplay",
+            )
+
+        fun publishPngToGallery(context: Context, file: File): Uri? = runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Vidpro studio")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: return@runCatching null
+            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out, 1 shl 16) } }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri
+        }.getOrNull()
 
         fun publishMp4ToGallery(context: Context, file: File): Uri? = runCatching {
             val values = ContentValues().apply {

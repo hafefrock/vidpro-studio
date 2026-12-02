@@ -65,6 +65,9 @@ class AiDirectorViewModel(application: Application) : AndroidViewModel(applicati
     private val _activeModelId = MutableStateFlow(ApiKeyStore.getSelectedModelId(application))
     val activeModelId: StateFlow<String> = _activeModelId.asStateFlow()
 
+    private val _agentMode = MutableStateFlow(ApiKeyStore.getSelectedAgentMode(application))
+    val agentMode: StateFlow<AiAgentMode> = _agentMode.asStateFlow()
+
     private val _pendingImagePath = MutableStateFlow<String?>(null)
     val pendingImagePath: StateFlow<String?> = _pendingImagePath.asStateFlow()
 
@@ -103,6 +106,12 @@ class AiDirectorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun refreshSettings() {
         _activeModelId.value = ApiKeyStore.getSelectedModelId(getApplication())
+        _agentMode.value = ApiKeyStore.getSelectedAgentMode(getApplication())
+    }
+
+    fun setAgentMode(mode: AiAgentMode) {
+        ApiKeyStore.saveSelectedAgentMode(getApplication(), mode)
+        _agentMode.value = mode
     }
 
     fun loadAvailableDrafts() {
@@ -225,12 +234,15 @@ class AiDirectorViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         val app = getApplication<Application>()
         val modelId = ApiKeyStore.getSelectedModelId(app)
+        val currentAgentMode = ApiKeyStore.getSelectedAgentMode(app)
         _activeModelId.value = modelId
+        _agentMode.value = currentAgentMode
         val maxTurns = if (ApiKeyStore.isTokenSaverEnabled(app)) 4 else 14
         val pinnedProfiles = _lockerProfiles.value.filter { it.id in _pinnedLockerIds.value }
         val systemInstruction = AnimationKnowledgePack.buildSystemInstruction(
             customInstruction = ApiKeyStore.getCustomInstruction(app),
             pinnedLockerProfiles = pinnedProfiles,
+            agentMode = currentAgentMode,
         )
 
         val historyBeforeCurrent = buildChatHistory(_messages.value, maxTurns)
